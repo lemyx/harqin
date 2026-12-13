@@ -24,6 +24,7 @@
     (setq harqin--catalog (plist-get data :projects)
           harqin--assignments (plist-get data :assignments)
           harqin--filtered (plist-get data :filtered)
+          harqin--filtered-titles (plist-get data :filtered_titles)
           harqin--rows (plist-get data :rows))))
 
 (defun harqin--list (&optional reset indexed)

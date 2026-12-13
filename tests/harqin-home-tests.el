@@ -1716,6 +1716,37 @@
         (execute-kbd-macro "p")
         (should (equal harqin--project "inbox"))))))
 
+(ert-deftest harqin-test-active-task-titles ()
+  "An exact session match survives filtering and a task label stays separate."
+  (with-temp-buffer
+    (harqin-home-mode)
+    (let* ((home (current-buffer))
+           (rec '(:address "t1" :state "live" :argv ["codex" "resume" "demo"]
+                           :cwd "/tmp/editor" :title "⠏ Check fonts | editor"))
+           (named (append '(:labels (:herdrel.name "当前任务")) rec)))
+      (setq harqin--rows (list (append '(:alias "Editing") harqin-test-row)))
+      (with-temp-buffer
+        (setq harqin--active-home home)
+        (let ((row (harqin--active-row named)))
+          (should (equal (plist-get row :title) "当前任务"))
+          (dolist (query '("editing" "test" "当前任务" "t1" "/tmp/editor"))
+            (setq harqin--query query)
+            (should (harqin--active-matches row))
+            (should (string-search query (downcase (harqin--task-help row))))))
+        (should (equal (plist-get (harqin--active-row rec) :title) "Editing"))
+        (with-current-buffer home
+          (setq harqin--rows nil harqin--filtered-titles '(("codex:demo" "Editing" "Test"))))
+        (should (equal (plist-get (harqin--active-row rec) :title) "Editing"))
+        (with-current-buffer home
+          (setq harqin--filtered-titles '(("codex:demo" "" "Test"))))
+        (should (equal (plist-get (harqin--active-row rec) :title) "Test"))
+        (with-current-buffer home (setq harqin--filtered-titles nil harqin--live (list named)))
+        (should (equal (plist-get (harqin--active-row rec) :title) "Check fonts"))
+        (should (equal (with-current-buffer home (plist-get (car (harqin--history)) :title))
+                       "Check fonts"))
+        (should (equal (plist-get (harqin--active-row (append '(:title "editor") rec)) :title)
+                       "Codex · editor"))))))
+
 (ert-deftest harqin-test-active-batch ()
   "Scope metadata to displayed live terminals, even during a refresh."
   (save-window-excursion
@@ -1897,7 +1928,7 @@
                 (harqin-test-check-header-keys)
                 (should (string-match-p "s Priority" header-line-format))
                 (should (eq herdrel-agents--sort 'priority))
-                (should (string-match-p "STATUS.*DURATION.*TERM.*SESSION" (buffer-string)))
+                (should (string-match-p "STATUS.*DURATION.*ID.*TASK" (buffer-string)))
                 (execute-kbd-macro "s")
                 (should (string-match-p "s Group" header-line-format))
                 (should (string-match-p "N Duplicate" header-line-format))

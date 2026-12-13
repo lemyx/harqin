@@ -580,7 +580,7 @@ For READ-ONLY viewing, a shared server may hold the session's write lock."
              (address (plist-get rec :address))
              (dir (or (herdrel-terminal-cwd rec) ""))
              (project (harqin--live-project rec uid))
-             (title (herdrel-terminal-display-name rec))
+             (title (or (harqin--terminal-title rec) address))
              (row (list :uid (concat "live:" address) :agent agent :live rec :temporary t
                         :cwd dir :project project :title title :alias "" :preview "Open live terminal"
                         :archived 0 :updated (/ (or (plist-get rec :created_ms) 0) 1000))))
