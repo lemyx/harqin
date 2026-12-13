@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/harqin_commands.py"
 SPEC = importlib.util.spec_from_file_location("harqin_commands", SCRIPT)
@@ -43,6 +43,9 @@ class Grammar(unittest.TestCase):
 
 class Source(unittest.TestCase):
     def setUp(self):
+        config = patch.object(commands.github, "CONFIG", Path("no-test-config/app.json"))
+        config.start()
+        self.addCleanup(config.stop)
         self.url = commands.API + "/issues/42"
         self.owner = dict(type="User", id=7)
         self.repo = dict(full_name=commands.REPO, owner=self.owner)
@@ -85,6 +88,49 @@ class Source(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         list(commands.requests_for(42))
                 get.assert_called_with(self.url + "/comments?per_page=100&page=2")
+
+
+class AppAccess(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.config = Path(tmp.name) / "app.json"
+        self.config.touch(mode=0o600)
+        config = patch.object(commands.github, "CONFIG", self.config)
+        config.start()
+        self.addCleanup(config.stop)
+        self.install = dict(app_slug=commands.github.SLUG, id=13, account={"login": "lemyx"})
+        self.grant = dict(token="temporary", repositories=[{"full_name": commands.REPO}],
+                          permissions={"issues": "read", "metadata": "read"})
+
+    def test_scoped_read_and_revoke(self):
+        repo = dict(full_name=commands.REPO, owner=dict(type="User", id=7))
+        issue = dict(url=commands.API + "/issues/42", state="open", locked=False, comments=0)
+        responses = [self.install, self.grant, repo, issue, None]
+        with patch.object(commands.github, "sign", return_value="signed"), patch.object(
+                commands.github, "api", side_effect=responses) as api:
+            self.assertEqual(commands.requests_for(42), [])
+            self.assertEqual(api.call_args_list[1], call("/app/installations/13/access_tokens",
+                             "signed", {"repositories": ["harqin"], "permissions": {"issues": "read"}}))
+            api.assert_called_with("/installation/token", "temporary", method="DELETE")
+
+    def test_broad_grant_revoked_without_anonymous_fallback(self):
+        for change in (dict(permissions={"issues": "write"}), dict(repositories=[])):
+            responses = [self.install, dict(self.grant, **change), None]
+            with patch.object(commands.github, "sign", return_value="signed"), patch.object(
+                    commands.github, "api", side_effect=responses) as api, patch.object(
+                    commands, "fetch") as anonymous:
+                with self.assertRaisesRegex(ValueError, "scope"):
+                    commands.requests_for(42)
+                api.assert_called_with("/installation/token", "temporary", method="DELETE")
+                anonymous.assert_not_called()
+
+    def test_private_key_permissions_and_missing_dependency(self):
+        self.config.chmod(0o644)
+        with patch.dict(sys.modules, jwt=object()), self.assertRaisesRegex(ValueError, "owner"):
+            commands.github.sign()
+        with patch.dict(sys.modules, jwt=None), self.assertRaisesRegex(ValueError, "PyJWT"):
+            commands.github.sign()
 
 
 class Dispatch(unittest.TestCase):

@@ -10,7 +10,11 @@ import sqlite3
 import sys
 from urllib.request import Request, urlopen
 
-REPO = "lemyx/harqin"
+# Also support python -I when running this trusted checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harqin_github as github
+
+REPO = github.REPO
 API = "https://api.github.com/repos/" + REPO
 COMMANDS = {
     "/help": "列出命令和权限",
@@ -56,23 +60,32 @@ def fetch(url):
 
 
 def requests_for(number):
+    """Prefer the local GitHub App. Only use anonymous reads when unconfigured."""
+    if github.CONFIG.exists() or github.CONFIG.is_symlink():
+        with github.access() as token:
+            return snapshot(number, lambda path: github.api(github.ROOT + path, token))
+    return snapshot(number, lambda path: fetch(API + path))
+
+
+def snapshot(number, get):
     """Read a complete, ordered snapshot from the public repository."""
-    repo = fetch(API)
+    repo = get("")
     owner = repo["owner"]
     if repo["full_name"] != REPO or owner["type"] != "User":
         raise ValueError("Unexpected repository or owner")
     url = f"{API}/issues/{number}"
-    issue = fetch(url)
+    issue = get(f"/issues/{number}")
     if (issue["url"] != url or "pull_request" in issue or issue["state"] != "open"
             or issue["locked"]):
         raise ValueError("Expected an open, unlocked Harqin issue")
     comments = []
     for page in range(1, (issue["comments"] + 99) // 100 + 1):
-        comments.extend(fetch(f"{url}/comments?per_page=100&page={page}"))
+        comments.extend(get(f"/issues/{number}/comments?per_page=100&page={page}"))
     ids = [item["id"] for item in comments]
     if (len(ids) != issue["comments"] or ids != sorted(set(ids))
             or any(item["issue_url"] != url for item in comments)):
         raise ValueError("Comment history changed or incomplete. Read the issue again")
+    requests = []
     for item in comments:
         user = item.get("user") or {}
         if (user.get("type") != "User" or user.get("id") != owner["id"]
@@ -81,7 +94,8 @@ def requests_for(number):
             continue
         body = item.get("body") or ""
         if body.lstrip("\r\n").startswith("/"):
-            yield item["id"], body
+            requests.append((item["id"], body))
+    return requests
 
 
 def state_path():
