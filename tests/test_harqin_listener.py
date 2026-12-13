@@ -104,6 +104,61 @@ class Listener(unittest.TestCase):
             self.assertEqual(model.call_args.args[3]["action"], "/review")
             self.assertIn("建议验收", self.sent[-1])
 
+    def test_ask_uses_only_previous_original_owner_discussion(self):
+        self.add(request(1, "如何恢复会话？", OLD))
+        self.add(request(2, "/help"))
+        self.add(dict(request(3, "他人留言"), user=dict(type="User", id=8)))
+        self.add(dict(request(4, "编辑过的留言"), updated_at="later"))
+        self.add(dict(request(5, "机器人回复"), user=dict(type="Bot", login=worker.BOT)))
+        self.add(request(6, "/ask"))
+        self.add(request(7, "之后的留言"))
+        with patch.object(worker, "model", return_value="答复") as model:
+            self.poll()
+            self.poll()
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[3]["question"], "如何恢复会话？")
+        self.assertIn("issuecomment-1)", self.sent[-1])
+        self.assertIn("答复", self.sent[-1])
+
+    def test_ask_multiline_is_read_only_and_never_dispatches_embedded_commands(self):
+        self.add(request(1, "旧问题"))
+        self.add(request(2, "/ask\r\n命令如何工作？\r\n/pr"))
+        def fake(argv, guard, prompt):
+            self.assertIn("read-only", argv)
+            self.assertIn("命令如何工作？", prompt)
+            self.assertIn('"question"', prompt)
+            folder = Path(argv[argv.index("/result") - 1])
+            (folder / "message.json").write_text('{"summary":"答复","done":true}')
+            return 0
+        with patch.object(worker, "sandbox", return_value=[]), patch.object(
+                worker, "run", fake), patch.object(worker, "workspace") as workspace:
+            self.poll()
+            workspace.assert_not_called()
+        self.assertIn("issuecomment-2)", self.sent[-1])
+        self.assertNotIn("命令如何工作", self.sent[0])
+
+    def test_bare_ask_without_a_question_and_paused_ask_skip_the_model(self):
+        with patch.object(worker, "model") as model:
+            self.add(request(1, "/ask"))
+            self.poll()
+            self.assertIn("/ask ", self.sent[-1])
+            self.add(request(10, "/stop"))
+            self.poll()
+            self.add(request(20, "/ask 能恢复吗？"))
+            self.poll()
+            model.assert_not_called()
+
+    def test_ask_cancels_if_question_is_edited(self):
+        self.add(request(1, "原问题"))
+        self.add(request(2, "/ask"))
+        def edited(*args):
+            self.comments[0]["updated_at"] = "later"
+            return "过期答复"
+        with patch.object(worker, "model", side_effect=edited):
+            self.poll()
+        self.assertIn("停止", self.sent[-1])
+        self.assertNotIn("过期答复", self.sent[-1])
+
     def test_control_commands_without_model(self):
         with patch.object(worker, "execute") as execute:
             for cid, command in enumerate(("/help", "/stop", "/status", "/resume"), 600):

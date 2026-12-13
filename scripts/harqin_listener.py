@@ -121,6 +121,14 @@ def handle(db, item, token, since):
             issue, originals, history = read(number, token)
             fresh = commands.candidates([c for c in originals if c["created_at"] > since])
             task = commands.dispatch(number, fresh, commands.state_path(), claim=cid)
+        if task["action"] == "/ask":
+            source = commands.question_for(originals, cid)
+            if not source or len(source[1]) > 8000:
+                queue(db, number, str(cid), "请另发 `/ask 你的问题`，问题最多 8000 字符。")
+                db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?)", (number, version))
+                return
+            task["source_id"], task["question"] = source
+            history = [c for c in history if c["id"] < cid and c["id"] != task["source_id"]]
         trusted = {c["id"] for c in originals}
         context = [c for c in history if c["id"] in trusted or
                    (c.get("user") or {}).get("login") == worker.BOT]
@@ -145,6 +153,8 @@ def run_task(db, issue, comments, task, token):
         if cid and not any(c["id"] == cid and commands.parse(c["body"]) == task["command"]
                            for c in latest):
             raise InterruptedError("Command withdrawn")
+        if verb == "/ask" and commands.question_for(latest, cid) != (task["source_id"], task["question"]):
+            raise InterruptedError("Question changed")
         for item_id, body in commands.candidates(latest):
             if item_id > (cid or 0) and commands.parse(body).split()[0] not in commands.QUERIES:
                 raise InterruptedError("New command")
@@ -166,8 +176,11 @@ def run_task(db, issue, comments, task, token):
                  f"<!-- harqin:{number}:{event}-start -->")
             guard()
             body = worker.execute(db, issue, comments, task, guard)
-            if verb in ("/review", "/plan", "/review-pr"):
+            if verb in ("/review", "/plan", "/review-pr", "/ask"):
                 guard()
+            if verb == "/ask":
+                link = f"https://github.com/{github.REPO}/issues/{number}#issuecomment-{task['source_id']}"
+                body = f"回复[你的问题]({link})\n\n{body}"
     except InterruptedError:
         result, body = "stopped", "任务已停止。请核对最新需求和分支状态，已有改动保留。"
     except Exception as exc:
