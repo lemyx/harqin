@@ -12,6 +12,7 @@
 (declare-function harqin--sync-terminal-names "harqin-active" ())
 (declare-function harqin--active-refresh "harqin-active" ())
 (declare-function harqin--inherit-live-projects "harqin-dashboard" ())
+(declare-function harqin--live-uid "harqin-dashboard" (rec agent &optional read-only))
 (declare-function harqin--next-session "harqin-dashboard" (count))
 (declare-function harqin--render "harqin-dashboard" (&optional reset preferred))
 
@@ -148,6 +149,37 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
         (harqin--call "archived" (if (or unarchive (equal 1 (plist-get row :archived))) 0 1)
                     (plist-get row :uid))
         (harqin--list)))))
+
+(defun harqin-delete ()
+  "Permanently delete marked sessions or the current indexed session."
+  (interactive)
+  (when harqin--project-focus (user-error "Select a project first"))
+  (when harqin--process (user-error "Indexing sessions. Try again in a moment"))
+  (let* ((marks (hash-table-keys harqin--marks))
+         (uids (or marks (list (plist-get (harqin--saved-row) :uid)))))
+    (when (yes-or-no-p
+           (format "Permanently delete %d %ssession(s) including Agent files? Cannot undo. "
+                   (length uids) (if marks "marked " "")))
+      (let ((busy (mapcar (lambda (rec)
+                            (harqin--live-uid rec (harqin--live-agent rec) t))
+                          (harqin--live-records)))
+            pending results)
+        (dolist (uid uids)
+          (if (or (member uid busy) (assoc uid harqin--owners))
+              (push (list :uid uid :status "skipped" :reason "Session in use") results)
+            (push uid pending)))
+        (when pending
+          (setq results (append results (harqin--call "delete-many" (vconcat pending)))))
+        (dolist (result results)
+          (when (equal (plist-get result :status) "deleted")
+            (remhash (plist-get result :uid) harqin--marks)))
+        (harqin--list)
+        (message "%s" (mapconcat
+                       (lambda (result)
+                         (string-trim (format "%s · %s %s" (plist-get result :uid)
+                                              (plist-get result :status)
+                                              (plist-get result :reason))))
+                       results "\n"))))))
 
 (defun harqin-rename ()
   (interactive)

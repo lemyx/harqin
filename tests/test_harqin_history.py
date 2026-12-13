@@ -199,6 +199,69 @@ assert not sys.stdin.read()
         self.assertEqual(matches("2026-08"), matches(""))
         self.assertEqual(matches("mention"), ["before"])
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_delete_many(self):
+        import fcntl
+        folder = ".gemini/antigravity-cli"
+        transcript = self.write(f"{folder}/brain/demo/.system_generated/logs/transcript.jsonl",
+                                [{"type": "USER_INPUT", "content": "<USER_REQUEST>test</USER_REQUEST>"}])
+        database = self.write(f"{folder}/conversations/demo.db", [])
+        lock = self.write(f"{folder}/presence/demo.lock", [])
+        kiro = ".kiro/sessions/example/sess_sample"
+        self.write(f"{kiro}/messages.jsonl", [{"payload": {"type": "user", "content": "sample"}}])
+        self.write(f"{kiro}/session.json", [{"sessionId": "sess_sample"}])
+        self.write(f"{kiro}/session.lock", [])
+        cli = self.root / "agy"
+        cli.write_text("""#!/usr/bin/env python3
+import fcntl, json, os, sys
+from pathlib import Path
+assert json.loads(input())['method'] == 'initialize'
+case = os.getenv('CASE')
+base = Path.home() / '.gemini/antigravity-cli'
+if case == 'race':
+    lock = (base / 'presence/demo.lock').open('r+')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+caps = {} if case == 'unsupported' else {'delete': {}}
+print(json.dumps({'id':1,'result':{'agentCapabilities':{'sessionCapabilities':caps}}}), flush=True)
+line = sys.stdin.readline()
+if not line:
+    sys.exit()
+op = json.loads(line)
+assert op['method'] == 'session/delete'
+if case != 'residual':
+    if op['params'] == {'sessionId':'demo'}:
+        (base / 'brain/demo/.system_generated/logs/transcript.jsonl').unlink()
+        (base / 'conversations/demo.db').unlink()
+    else:
+        assert op['params'] == {'sessionId':'sess_sample'}
+        directory = Path.home() / '.kiro/sessions/example/sess_sample'
+        (directory / 'messages.jsonl').unlink()
+        (directory / 'session.json').unlink()
+print(json.dumps({'id':2,'result':{}}), flush=True)
+""")
+        cli.chmod(0o700)
+        shutil.copy(cli, self.root / "kiro-cli")
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
+        self.call("sync")
+        uid = "agy:demo"
+        self.call("archived", 1, uid)
+        self.call("project-assign", uid, "inbox")
+        for case, status in (("unsupported", "skipped"), ("race", "skipped"), ("residual", "failed")):
+            self.env["CASE"] = case
+            self.assertEqual(self.call("delete-many", [uid])[0]["status"], status)
+            self.assertTrue(transcript.exists() and database.exists())
+            self.assertTrue(self.call("get", uid))
+        self.env.pop("CASE")
+        with lock.open("r+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+        result = self.call("delete-many", [uid, "claude:missing", uid, "kiro:sess_sample"])
+        self.assertEqual([r["status"] for r in result], ["deleted", "skipped", "deleted"])
+        self.assertFalse(transcript.exists() or database.exists())
+        self.call("sync")
+        self.assertEqual([r["uid"] for r in self.call("list")], ["codex:" + SID])
+        self.assertFalse(self.call("dashboard", "")["assignments"])
+
     def test_archive_many(self):
         self.write(".claude/projects/test/project.jsonl", [
             {"type": "user", "message": {"content": "question"}}])

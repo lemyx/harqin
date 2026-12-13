@@ -571,6 +571,42 @@
         (harqin--render)
         (should (equal (hash-table-keys harqin--marks) '("codex:demo")))))))
 
+(ert-deftest harqin-test-delete-sessions ()
+  "Confirm the exact selection and retain busy or failed marks."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (harqin-home-mode)
+      (setq harqin--rows (list harqin-test-row))
+      (harqin--render t)
+      (let (confirm prompt calls)
+        (cl-letf (((symbol-function 'yes-or-no-p)
+                   (lambda (text) (setq prompt text) confirm))
+                  ((symbol-function 'harqin--live-records) #'ignore)
+                  ((symbol-function 'harqin--list) #'ignore)
+                  ((symbol-function 'harqin--call)
+                   (lambda (op ids)
+                     (should (equal op "delete-many"))
+                     (push (sort (append ids nil) #'string<) calls)
+                     (mapcar (lambda (uid)
+                               (list :uid uid :status (if (equal uid "agy:old") "deleted" "failed")
+                                     :reason ""))
+                             ids))))
+          (execute-kbd-macro "D")
+          (should (string-match-p "Permanently delete 1" prompt))
+          (should-not calls)
+          (setq confirm t)
+          (harqin-delete)
+          (should (equal (car calls) '("codex:demo")))
+          (dolist (uid '("agy:old" "kiro:busy" "claude:other"))
+            (puthash uid t harqin--marks))
+          (setq harqin--owners '(("kiro:busy" 123)))
+          (harqin-delete)
+          (should (string-match-p "3 marked" prompt))
+          (should (equal (car calls) '("agy:old" "claude:other")))
+          (should (equal (sort (hash-table-keys harqin--marks) #'string<)
+                         '("claude:other" "kiro:busy"))))))))
+
 (ert-deftest harqin-test-batch-archive ()
   "Archive and unarchive only the marks, retaining them on cancel or error."
   (save-window-excursion
