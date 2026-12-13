@@ -42,8 +42,14 @@
     (ghostel-semi-char-mode)
     (setq-local cursor-type meow-cursor-type-insert)))
 
+(defvar-local harqin--terminal-settings nil
+  "Original Ghostel mode and local settings changed by Harqin.")
+
 (defvar harqin--scroll-buffer nil
   "Buffer synchronously sending a native Codex scroll event.")
+
+(defvar harqin--wheel-buffer nil
+  "Buffer currently forwarding a physical wheel event to Codex.")
 
 (defun harqin-allow-input-p (input)
   "Guard bridge INPUT, including file drops, while reading a terminal.
@@ -54,7 +60,13 @@ same callback.  Never let a reply in one terminal unlock another."
            (meow-insert-mode-p)
            (and (stringp input)
                 (or (eq herdrel-vt--reply-buffer (current-buffer))
-                    (eq harqin--scroll-buffer (current-buffer)))))))
+                    (eq harqin--scroll-buffer (current-buffer))
+                    ;; Only SGR wheel presses, even if a nested callback
+                    ;; tries to send other input during event processing.
+                    (and (eq harqin--wheel-buffer (current-buffer))
+                         (string-match-p
+                          (rx bos "\e[<" (or "64" "65") ";" (+ digit) ";" (+ digit) "M" eos)
+                          input)))))))
 
 (defun harqin-focus-input (window)
   "Show the live terminal cursor when WINDOW enters this Herdrel buffer."
@@ -70,20 +82,33 @@ same callback.  Never let a reply in one terminal unlock another."
           (ghostel--anchor-window window t))
       (add-hook 'pre-redisplay-functions #'harqin-focus-input nil t))))
 
+(defun harqin--codex-viewport-p ()
+  "Return non-nil for a writable local Codex viewport in normal state."
+  (and (meow-normal-mode-p)
+       (eq ghostel--input-mode 'emacs)
+       (not (region-active-p))
+       (ghostel-alt-screen-p)
+       (featurep 'herdrel-ui)
+       (harqin--local-terminal-p)
+       (herdrel-vt--active-transport)
+       (let ((rec (herdrel-state-terminal herdrel--state herdrel-vt--address)))
+         (and (equal (plist-get rec :state) "live")
+              (equal (harqin--cli-name rec) "codex")))))
+
+(defun harqin--forward-wheel (forward event button)
+  "Let Ghostel FORWARD wheel EVENT as BUTTON through the normal-state guard.
+Ghostel has already switched to the event's buffer.  Keep its coordinates,
+trackpad accumulation and fallback to local Emacs scrolling."
+  (let ((harqin--wheel-buffer
+         (and event (memq button '(4 5)) harqin--terminal-settings
+              (harqin--codex-viewport-p) (current-buffer))))
+    (funcall forward event button)))
+
 (defun harqin-scroll-codex (motion)
   "Handle MOTION in a live fullscreen Codex viewport, or return nil.
 Codex owns its alternate-screen history.  Arrow keys recall prompts and
 Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
-  (when (and (meow-normal-mode-p)
-             (eq ghostel--input-mode 'emacs)
-             (not (region-active-p))
-             (ghostel-alt-screen-p)
-             (featurep 'herdrel-ui)
-             (harqin--local-terminal-p)
-             (herdrel-vt--active-transport)
-             (let ((rec (herdrel-state-terminal herdrel--state herdrel-vt--address)))
-               (and (equal (plist-get rec :state) "live")
-                    (equal (harqin--cli-name rec) "codex"))))
+  (when (harqin--codex-viewport-p)
     ;; Let Ghostel encode these events and call its existing :send bridge.
     (let ((harqin--scroll-buffer (current-buffer)))
       (pcase motion
@@ -92,8 +117,12 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
         ('top       (ghostel--send-encoded "home" "ctrl") t)
         ('bottom    (ghostel--send-encoded "end" "ctrl") t)
         ((or 'up 'down)
-         (when (ghostel--mouse-tracking-p ghostel--term)
-           (ghostel--mouse-event ghostel--term 0 (if (eq motion 'up) 4 5) 1 1 0)
+         ;; Aim inside the conversation, clear of Codex's own left rail
+         ;; and footer.  Use terminal cells even after a window resize.
+         (when-let* (((ghostel--mouse-tracking-p ghostel--term))
+                     (size (ghostel-terminal-size)))
+           (ghostel--mouse-event ghostel--term 0 (if (eq motion 'up) 4 5)
+                                 (/ (cdr size) 2) (/ (* 2 (car size)) 3) 0)
            t))))))
 
 (defun harqin-previous-page ()
@@ -157,9 +186,6 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
 
 (defconst harqin--terminal-state-rule (cons 'ghostel-mode 'normal)
   "Locally prefer the normal state when Meow is reinitialized.")
-
-(defvar-local harqin--terminal-settings nil
-  "Original Ghostel mode and local settings changed by Harqin.")
 
 (defconst harqin--terminal-hooks
   '((meow-insert-enter-hook . harqin-type-in-terminal)
@@ -249,6 +275,7 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
       (let ((rule (cons mode 'motion)))
         (push rule harqin--meow-rules)
         (push rule (default-value 'meow-mode-state-list)))))
+  (advice-add 'ghostel--forward-scroll-event :around #'harqin--forward-wheel)
   ;; Reconnects can attach without opening a window.  Switching to an
   ;; existing terminal can open a window without attaching again.
   (advice-add 'herdrel-vt-attach :filter-return #'harqin-terminal-normal-state)
@@ -259,6 +286,7 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
 (defun harqin--meow-disable ()
   "Remove Harqin's Meow hooks, navigation maps and state overrides."
   (remove-hook 'meow-global-mode-hook #'harqin--meow-sync-terminals)
+  (advice-remove 'ghostel--forward-scroll-event #'harqin--forward-wheel)
   (advice-remove 'herdrel-vt-attach #'harqin-terminal-normal-state)
   (advice-remove 'herdrel-open-terminal #'harqin-terminal-normal-state)
   (dolist (buffer (buffer-list))

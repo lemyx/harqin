@@ -248,7 +248,9 @@ Home 没有匹配项目时沿用原生组名，手动改过的缓冲区名会保
 在已有 Meow 配置中设置 =harqin-enable-meow= 为 =t= 并启用 =meow-global-mode=。
 Herdrel 终端在普通模式下用 =M-v= / =C-v= 翻页，=k= / =C-p= 和 =j= / =C-n= 逐行浏览，
 =M-<= 到最早输出，=M->= 返回输入区。按 =i= 输入，=Esc= 返回普通模式。
-全屏 Codex 使用原生滚动，逐行滚动需开启鼠标跟踪。只读旁观和其他终端使用本地滚动记录。
+全屏 Codex 开启鼠标跟踪时，普通模式支持在对话正文上用滚轮浏览。
+=j= / =k= 按终端当前尺寸将滚动发到正文区域，避开 Codex 自带的 Command Center。
+如果焦点在 Harqin 侧栏，按 =l= 返回主窗口。选中文本时保留本地选择，旁观终端不发送滚动事件。
 
 阅读页区分用户和 Agent，支持已有的 Codex 问答选项。安装 =markdown-ts-mode=、
 =markdown-ts-appear= 和 =markdown=、=markdown-inline= 两个 Tree-sitter 语法后，

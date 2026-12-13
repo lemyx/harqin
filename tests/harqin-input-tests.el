@@ -287,8 +287,8 @@
                            (mapcar (lambda (bytes)
                                      (herdrel-transport-encode-frame 7 herdrel-frame-data bytes))
                                    '("\e[1;5H" "\e[5~" "\e[6~"
-                                     "\e[<64;2;2M" "\e[<64;2;2M"
-                                     "\e[<65;2;2M" "\e[<65;2;2M" "\e[1;5F"))))
+                                     "\e[<64;62;10M" "\e[<64;62;10M"
+                                     "\e[<65;62;10M" "\e[<65;62;10M" "\e[1;5F"))))
             (setq sent nil)
             (ghostel-paste-string "blocked")
             (ghostel-send-key "return")
@@ -315,6 +315,73 @@
             (puthash "t1" '(:state "live" :argv ["less"]) records)
             (execute-kbd-macro (kbd "k C-n M->"))
             (should-not sent))
+        (kill-buffer buf)
+        (jsonrpc-shutdown herdrel--conn)))))
+
+(ert-deftest harqin-test-codex-wheel-with-sidebar ()
+  "Scroll the terminal under the mouse even with a focused side window."
+  (skip-unless (featurep 'meow))
+  (ghostel-ensure-module)
+  (save-window-excursion
+    (delete-other-windows)
+    (let* ((buf (herdrel-vt--make-terminal "*harqin wheel test*" 19 92))
+           (main (selected-window))
+           (sidebar (generate-new-buffer " *test sidebar*"))
+           (herdrel--state (herdrel-state-create :channel 1))
+           sent
+           (herdrel--conn
+            (herdrel-rpc-make-connection
+             :name "harqin-wheel-test"
+             :send-fn (lambda (frame)
+                        (when (= (aref frame 4) herdrel-frame-data)
+                          (push (substring frame herdrel-frame-header-size) sent))))))
+      (unwind-protect
+          (progn
+            (switch-to-buffer buf)
+            (setq-local herdrel-vt--address "t1" herdrel-vt--channel 7
+                        herdrel-vt--conn herdrel--conn)
+            (puthash "t1" '(:state "live" :status (:app "codex"))
+                     (herdrel-state-terminals herdrel--state))
+            (harqin-terminal-normal-state buf)
+            (ghostel-write-output "\e[?1049h\e[?1000h\e[?1006hresponse\r\n> draft\r\nfooter\e[2;3H")
+            (ghostel-force-redraw)
+            (with-current-buffer sidebar (harqin-sidebar-mode))
+            (let* ((side (display-buffer-in-side-window
+                          sidebar '((side . left) (window-width . 26))))
+                   (pos (list main (point-min) '(0 . 0) 0))
+                   (down (list 'wheel-down pos))
+                   (up (list 'wheel-up pos)))
+              (should (meow-normal-mode-p))
+              (should (eq (key-binding [wheel-down]) 'ghostel--scroll-intercept-down))
+              (ghostel--scroll-intercept-down down)
+              (select-window side)
+              (ghostel--scroll-intercept-up up)
+              (should (eq side (selected-window)))
+              (should (equal (reverse sent) '("\e[<65;1;1M" "\e[<64;1;1M")))
+              (setq sent nil)
+              (harqin-sidebar-leave)
+              (should (eq main (selected-window)))
+              (execute-kbd-macro (kbd "j k"))
+              (should (equal (reverse sent) '("\e[<65;62;10M" "\e[<64;62;10M")))
+              (setq sent nil)
+              (harqin--forward-wheel
+               (lambda (&rest _)
+                 (ghostel-send-string "blocked" t)
+                 (ghostel-send-key "return")
+                 (ghostel-send-string "\e[<65;1;1Mextra" t))
+               down 5)
+              (ghostel-send-string "\e[<65;1;1M" t)
+              (let ((transient-mark-mode t) (mark-active t))
+                (set-marker (mark-marker) (point-min))
+                (ghostel--scroll-intercept-down down))
+              (setq-local herdrel-vt--observe-p t)
+              (ghostel--scroll-intercept-up up)
+              (setq-local herdrel-vt--observe-p nil)
+              (puthash "t1" '(:state "live" :argv ["less"])
+                       (herdrel-state-terminals herdrel--state))
+              (ghostel--scroll-intercept-down down)
+              (should-not sent)))
+        (kill-buffer sidebar)
         (kill-buffer buf)
         (jsonrpc-shutdown herdrel--conn)))))
 
@@ -375,6 +442,7 @@
             (harqin-terminal-normal-state buf)
             (should (meow-normal-mode-p))
             (harqin--meow-disable)
+            (should-not (advice-member-p #'harqin--forward-wheel 'ghostel--forward-scroll-event))
             (should-not (memq 'harqin-normal-navigation-alist emulation-mode-map-alists))
             (should-not (memq #'harqin-read-terminal meow-insert-exit-hook))
             (should (eq ghostel--pty-out-function #'ignore))
