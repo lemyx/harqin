@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Harqin Issues and handle owner commands
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/harqin-agent/listener
+ExecStart=/usr/bin/python3 -IB scripts/harqin_listener.py --once
+UMask=0077
+TimeoutStartSec=2h
+TimeoutStopSec=20s
+KillMode=control-group

@@ -1,6 +1,6 @@
 # Harqin 开发指南
 
-在 `lemyx/harqin` 中，维护者手动指定 Issue，Agent 负责复现、实现、验证和回报，维护者审核合并。当前没有自动监听。安装要求见 [README](README.org)，协作示例见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+在 `lemyx/harqin` 中，维护者手动指定 Issue，Agent 负责复现、实现、验证和回报，维护者审核合并。启用[本机监听器](docs/issue-listener.md)后可自动接收维护者的新 Issue 和命令。安装要求见 [README](README.org)，协作示例见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 接到任务
 
@@ -22,6 +22,8 @@ gh pr list --repo lemyx/harqin --state all --search '42 in:title,body'
 查看 Issue 的关联记录和分支，搜索结果可能漏掉未在标题或正文中引用编号的 PR。若任务已关闭、已取消或有其他 Agent 正在处理，先说明现状，避免重复开工。把需求整理成可验证的清单。若缺少会改变实现方向的信息，说明具体阻塞和需要维护者决定的事项。
 
 ## Issue 命令
+
+监听器启用时先核对机器人回报、领取记录和独立 worktree，避免并行重复处理。监听器调用的执行者只做当前动作，测试、Git 操作、发布、登记和回报由外层负责。服务从可信固定版本启动，更新任务分支不应改动运行目录。
 
 维护者说「已回复 #42」时，重读最新讨论，按 [Slash Commands v1](docs/slash-commands.md) 处理。用可信检出的 `python3 scripts/harqin_commands.py 42` 预览。核对维护者本人新发的独立命令，在本机授权范围内用 `--claim 评论ID` 领取，按返回的 `action` 执行。普通讨论只更新需求，不触发开发。没有可领取的命令时不要重放历史操作。
 
@@ -49,6 +51,7 @@ cd ../harqin-issue-42
 
 | 涉及的行为 | 从这里开始 |
 | --- | --- |
+| 可选 Issue 监听和本机执行 | `scripts/harqin_listener.py`、`scripts/harqin_worker.py`、`contrib/systemd/` |
 | GitHub Issue 指令、领取和去重 | `scripts/harqin_commands.py`、`tests/test_harqin_commands.py` |
 | 包入口、全局模式、设置与路径 | `harqin.el`、`harqin-core.el` |
 | 首页、历史、实时终端、项目 | `harqin-dashboard.el`、`harqin-history.el`、`harqin-active.el`、`harqin-project.el` |
