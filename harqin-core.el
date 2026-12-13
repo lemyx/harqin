@@ -57,6 +57,18 @@ Disable if another package already handles pixel alignment."
 This does not hide existing sessions from the local history."
   :type '(repeat (choice (const codex) (const kiro) (const agy) (const claude))))
 
+(defcustom harqin-yolo-agents t
+  "Agents for which Harqin requests full tool permissions at launch.
+The default t enables all supported agents, including after upgrades.
+A list enables only the named agents.  Nil leaves CLI settings unchanged.
+This may disable sandboxing as well as approval prompts.  Use only in
+trusted, isolated environments.  Reconnecting never changes permissions."
+  :risky t
+  :type '(choice (const :tag "All agents" t)
+                 (const :tag "Use CLI defaults" nil)
+                 (set :tag "Selected agents" (const agy) (const codex)
+                      (const kiro) (const claude))))
+
 (defcustom harqin-python-command "python3"
   "Executable used to run the local history backend."
   :type 'string)
@@ -191,10 +203,11 @@ This does not hide existing sessions from the local history."
     (seq-filter #'harqin--live-agent (herdrel-state-terminals-list herdrel--state t))))
 
 (defconst harqin--launchers
-  '(("codex" "Codex" ("codex") ("resume"))
-    ("agy" "Antigravity" ("agy") ("--conversation"))
-    ("kiro" "Kiro" ("kiro-cli" "chat") ("--resume-id"))
-    ("claude" "Claude Code" ("claude") ("--resume"))))
+  '(("codex" "Codex" ("codex") ("resume") "--yolo")
+    ("agy" "Antigravity" ("agy") ("--conversation") "--dangerously-skip-permissions")
+    ("kiro" "Kiro" ("kiro-cli" "chat") ("--resume-id") "--trust-all-tools")
+    ("claude" "Claude Code" ("claude") ("--resume") "--dangerously-skip-permissions"))
+  "Entries are (ID LABEL COMMAND RESUME-ARGS YOLO-FLAG).")
 
 (provide 'harqin-core)
 ;;; harqin-core.el ends here

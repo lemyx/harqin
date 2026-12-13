@@ -33,17 +33,29 @@ publishes its session ID.  A labeling failure must never rerun the CLI."
                         (error-message-string err)))))
     terminal))
 
+(defun harqin--launch-argv (spec program args)
+  "Apply the launch policy for SPEC to PROGRAM and ARGS only at startup."
+  (cons program
+        (if (and spec (or (eq harqin-yolo-agents t)
+                          (memq (intern (car spec)) harqin-yolo-agents)))
+            (append args (list (nth 4 spec)))
+          args)))
+
 (defun harqin-start-agent (program &rest args)
-  "Run PROGRAM with ARGS in the chosen workspace or local editing project."
+  "Run PROGRAM with ARGS in the chosen workspace or local editing project.
+Exact built-in launch commands follow `harqin-yolo-agents'."
   (when (file-remote-p default-directory)
     (user-error "Open a local directory to start %s" program))
   (require 'herdrel)
   (let* ((executable (or (executable-find program)
                          (user-error "Cannot find %s in Emacs exec-path" program)))
+         ;; Only modify known menu commands, never arbitrary user arguments.
+         (spec (cl-find (cons program args) harqin--launchers
+                        :key (lambda (entry) (nth 2 entry)) :test #'equal))
          (context (transient-scope 'harqin-start-agent-menu))
          (root (unless context (herdrel-project-root))))
     (harqin--create-terminal (plist-get context :id)
-                           :argv (cons executable args)
+                           :argv (harqin--launch-argv spec executable args)
                            :cwd (if context (harqin--start-directory context)
                                   (or root default-directory))
                            :group (or (plist-get context :name)
@@ -185,6 +197,18 @@ ACTION overrides the start commands.  METHOD maps agent IDs to hints."
     (unless spec (user-error "Unknown agent"))
     (append (nth 2 spec) (and sid (nth 3 spec)) (and sid (list sid)))))
 
+(defun harqin--resume-id (rec agent)
+  "Return the session ID of an exact native AGENT resume command in REC.
+Accept launches with or without the agent's flag regardless of current
+settings.  Fork commands must never identify their parent as live."
+  (when-let* ((spec (assoc agent harqin--launchers))
+              (argv (append (plist-get rec :argv) nil))
+              (args (if (equal (car (last argv)) (nth 4 spec)) (butlast argv) argv))
+              (sid (car (last args))))
+    (when (equal (cons (file-name-nondirectory (car args)) (cdr args))
+                 (harqin--argv agent sid))
+      sid)))
+
 (defvar harqin--inherit-project nil
   "Project ID to pass to a new fork or migration, never a native resume.")
 
@@ -242,6 +266,7 @@ ACTION overrides the start commands.  METHOD maps agent IDs to hints."
   (require 'herdrel)
   (let* ((project harqin--inherit-project)
          (harqin--inherit-project nil)
+         (spec (assoc agent harqin--launchers))
          (argv (if fork
                    (pcase agent
                      ("codex" (list "codex" "fork" sid))
@@ -256,15 +281,13 @@ ACTION overrides the start commands.  METHOD maps agent IDs to hints."
     (let ((live (and sid (not fork)
                      (seq-find
                       (lambda (rec)
-                        (let ((args (append (plist-get rec :argv) nil)))
-                          (and (not (herdrel-address-machine (plist-get rec :address)))
-                               (car args) (equal (file-name-nondirectory (car args)) (car argv))
-                               (equal (cdr args) (cdr argv)))))
+                        (and (not (herdrel-address-machine (plist-get rec :address)))
+                             (equal sid (harqin--resume-id rec agent))))
                       (herdrel-state-terminals-list herdrel--state t)))))
       (if live (herdrel-open-terminal (plist-get live :address))
         (let* ((plan (when transfer-uid
                        (with-temp-message
-                           (format "Preparing history for %s…" (cadr (assoc agent harqin--launchers)))
+                           (format "Preparing history for %s…" (cadr spec))
                          (harqin--call "migrate" transfer-uid agent cwd program))))
                (args (plist-get plan :args))
                (task (plist-get plan :task)))
@@ -285,7 +308,8 @@ ACTION overrides the start commands.  METHOD maps agent IDs to hints."
           ;; Keep the address even when delivery fails. Never re-run the
           ;; import or open a second terminal to retry terminal.send.
           (let ((terminal (harqin--create-terminal
-                           project :argv (cons program (or args (cdr argv))) :cwd cwd
+                           project :argv (harqin--launch-argv spec program (or args (cdr argv)))
+                           :cwd cwd
                            :group (when root (herdrel-project-name root)))))
             (when task (harqin--send-context terminal task))
             (when (and args (equal agent "codex"))

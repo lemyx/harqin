@@ -439,17 +439,13 @@ Moving down from the header always enters the session list directly."
   "Match local sessions by owner PID or an exact native resume command.
 For READ-ONLY viewing, a shared server may hold the session's write lock."
   (unless (herdrel-address-machine (plist-get rec :address))
-    (let* ((args (append (plist-get rec :argv) nil))
-           (sid (car (last args)))
-           (pids (delq nil (list (plist-get rec :pid)
+    (let* ((pids (delq nil (list (plist-get rec :pid)
                                  (plist-get (plist-get rec :foreground) :pid))))
            (owned (seq-filter (lambda (pair) (memq (cadr pair) pids)) harqin--owners)))
       (or (and (length= owned 1) (caar owned))
-          (and sid (assoc agent harqin--launchers)
-               (or read-only (not (assoc (concat agent ":" sid) harqin--owners)))
-               (equal (cons (file-name-nondirectory (car args)) (cdr args))
-                      (harqin--argv agent sid))
-               (concat agent ":" sid))))))
+          (when-let* ((sid (harqin--resume-id rec agent))
+                      (uid (concat agent ":" sid)))
+            (when (or read-only (not (assoc uid harqin--owners))) uid))))))
 
 (defun harqin--label-project (rec)
   "Read the launch project of a local Herdrel terminal."

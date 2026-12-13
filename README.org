@@ -10,6 +10,18 @@ Harqin（喀喇沁）是 [[https://github.com/ChyuWei/herdrel][Herdrel]] 的独�
 项目按工作主题组织。比如一个「发布新版」项目可以关联前端、后端和文档仓库，
 一个「旅行计划」项目可以完全没有代码目录。
 
+** 安装或升级前请确认 Agent 权限
+
+*Harqin 默认对四个 Agent 启用完整 YOLO，升级后未设置此选项的用户也会生效。*
+这会跳过工具审批。Codex 和 Antigravity 还会关闭沙箱，命令可能影响项目以外的文件。
+请只在可信且另有隔离的环境中使用。跨 Agent 继续会话时，自动注入的历史也可能触发工具调用。
+
+如需保留原来的 CLI 权限设置，请在安装或升级后首次启动 Agent 前，把这一行加入 Emacs 配置。
+
+#+begin_src emacs-lisp
+(setq harqin-yolo-agents nil)
+#+end_src
+
 ** 安装
 
 Harqin 0.2.0 已在 Linux、Emacs 31.1、Herdrel 0.2.0 和 Ghostel 0.68.0 上验证。
@@ -72,12 +84,36 @@ Harqin 不设置全局快捷键。可以在个人配置中选择自己的前缀�
 | =harqin-open-at-startup= | nil | 在空白启动页打开 Home |
 | =harqin-default-tab= | history | 首次打开 History 或 Active |
 | =harqin-agents= | (agy codex kiro claude) | 启动和继续菜单的项目及顺序，历史仍保留全部来源 |
+| =harqin-yolo-agents= | t | 全部启用 YOLO，设为 nil 沿用 CLI 设置，或用列表指定 Agent |
 | =harqin-enable-meow= | nil | 为已启用 Meow 的终端提供普通模式导航 |
 | =harqin-enable-icons= | t | 图形界面显示本地 SVG，缺失时回退为文字 |
 | =harqin-enable-jump= | t | 用 Avy 标签跳转到项目或会话 |
 | =harqin-transcript-renderer= | auto | auto、markdown-ts 或 plain |
 | =harqin-enable-table-alignment= | t | 混合字体表格按像素对齐，已有相同设置时可关闭 |
 | =harqin-python-command= | python3 | 运行索引工具的解释器路径或命令名 |
+
+*** 按 Agent 设置 YOLO
+
+例如，只对 Codex 和 Kiro 启用 YOLO，可将上面的 =nil= 设置替换为以下配置。
+
+#+begin_src emacs-lisp
+(setq harqin-yolo-agents '(codex kiro))
+#+end_src
+
+| Agent | 配置符号 | 启动时追加的参数 |
+|-------+----------+------------------|
+| [[https://developers.openai.com/codex/cli/reference/][Codex]] | =codex= | =--yolo= |
+| [[https://code.claude.com/docs/en/cli-reference][Claude Code]] | =claude= | =--dangerously-skip-permissions= |
+| [[https://kiro.dev/docs/cli/chat/permissions/][Kiro CLI]] | =kiro= | =--trust-all-tools= |
+| [[https://antigravity.google/docs/learn/permissions-and-unattended-runs/][Antigravity CLI]] | =agy= | =--dangerously-skip-permissions= |
+
+新建、恢复、Fork 和跨 Agent 继续时，新终端按目标 Agent 应用设置。修改后下次启动生效。
+重连会保留原进程权限。若要撤销正在运行的会话的 YOLO 权限，需先退出该进程再重新启动。
+菜单顺序仍由 =harqin-agents= 控制。Herdrel 原生命令和 ACP Fork 辅助进程不追加上述参数。
+
+对未选中的 Agent，Harqin 不添加权限参数。CLI 自身的权限配置仍然有效。
+不同版本的 CLI 可能仍要求登录、确认工作区信任或执行强制检查。若 CLI 不支持对应参数，
+可先将它从启用列表中移除。
 
 ** 日常使用
 
