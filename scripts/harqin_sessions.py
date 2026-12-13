@@ -53,7 +53,7 @@ def registered_owner(path, agent, sid):
         return pid
 
 
-def kiro_owner(sid):
+def kiro_owner(sid, strict=False):
     """Handle per-session files, directory sessions and explicit CLI resumes."""
     root = HOME / ".kiro/sessions"
     paths = []
@@ -63,7 +63,7 @@ def kiro_owner(sid):
                                                     "messages.jsonl.lock", "messages.jsonl"))
         elif path.name in (sid + ".lock", sid + ".json.lock", sid + ".jsonl.lock", sid + ".jsonl"):
             paths.append(path)
-    with contextlib.suppress(OSError):
+    with (contextlib.nullcontext() if strict else contextlib.suppress(OSError)):
         pid = lock_owner(paths)
         if pid:
             return pid
@@ -74,9 +74,12 @@ def kiro_owner(sid):
                 return pid
     # Older CLI sessions can be stored together in one SQLite database.
     # A database lock or matching working directory cannot identify a session.
-    for proc in PROC.glob("[0-9]*"):
-        with contextlib.suppress(OSError, UnicodeError):
-            if proc.stat().st_uid != os.getuid() or not (proc / "comm").read_text().startswith("kiro-cli"):
+    ignored = (FileNotFoundError, ProcessLookupError) if strict else (OSError, UnicodeError)
+    for proc in PROC.iterdir():
+        with contextlib.suppress(*ignored):
+            if not proc.name.isdigit() or proc.stat().st_uid != os.getuid():
+                continue
+            if not (proc / "comm").read_bytes().startswith(b"kiro-cli"):
                 continue
             args = (proc / "cmdline").read_bytes().decode().split("\0")[1:]
             if "--" in args:
@@ -109,6 +112,16 @@ def owner(agent, sid):
 
 def acp_fork(agent, sid, cwd, binary):
     """Fork via ACP without loading the original or sending a model prompt."""
+    return _acp_session(agent, sid, cwd, binary)
+
+
+def acp_delete(agent, sid, guard):
+    """Use only an advertised native delete operation, without loading a session."""
+    binary = {"agy": "agy", "kiro": "kiro-cli"}[agent]
+    return _acp_session(agent, sid, HOME, binary, guard)
+
+
+def _acp_session(agent, sid, cwd, binary, delete_guard=None):
     flags = {"agy": ["--disable-telemetry"],
              "kiro": ["--agent-engine", "v3", "--workspace-trust", "untrusted"]}
     if agent not in flags or not SESSION_ID.fullmatch(sid):
@@ -125,7 +138,7 @@ def acp_fork(agent, sid, cwd, binary):
             reply = json.loads(line)
             if "method" in reply:
                 if "id" in reply:
-                    raise RuntimeError("Agent requested interactive access during fork")
+                    raise RuntimeError("Agent requested interactive access")
                 continue
             if reply.get("id") == n:
                 if "error" in reply:
@@ -139,6 +152,14 @@ def acp_fork(agent, sid, cwd, binary):
         init = request(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {},
                         "clientInfo": {"name": "harqin", "version": "1"}})
         caps = init.get("agentCapabilities", {}).get("sessionCapabilities", {})
+        if delete_guard is not None:
+            if not isinstance(caps.get("delete"), dict):
+                raise ValueError("CLI does not advertise ACP session deletion")
+            with delete_guard():
+                result = request(2, "session/delete", {"sessionId": sid})
+                if not isinstance(result, dict) or result.get("deleted") is False:
+                    raise RuntimeError("Unconfirmed deletion")
+            return
         if not isinstance(caps.get("fork"), dict):
             raise RuntimeError("Native fork unavailable. Check CLI login and version")
         result = request(2, "session/fork", {"sessionId": sid, "cwd": os.path.abspath(cwd),

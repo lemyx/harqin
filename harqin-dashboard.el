@@ -664,7 +664,7 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
              (harqin--project-focus
               "  j/k Preview  RET/l Sessions  Esc Cancel  p Find project  TAB Views  n New")
              (marked
-              "  m Mark  u Unmark  U Clear  * All  a Archive  C-u a Unarchive  f Jump  ? Help")
+              "  m Mark  u Unmark  U Clear  * All  a Archive  C-u a Unarchive  D Delete  f Jump  ? Help")
              ((>= width 150)
               "  RET Continue  c Agent  n New  l Live  / Search  v Read  F Fork  p Projects  R Rename  a Archive  TAB Views  b Backup  r Restore  g Refresh  ? Help")
              ((>= width 126)
@@ -795,7 +795,7 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
   "RET" #'harqin--open "c" #'harqin-choose "n" #'harqin-new "l" #'herdrel-list
   "/" #'harqin-search "p" #'harqin--filter "v" #'harqin-view "F" #'harqin-fork
   "TAB" #'harqin-toggle-tab "<tab>" #'harqin-toggle-tab
-  "a" #'harqin-archive "R" #'harqin-rename "i" #'harqin--show-status
+  "D" #'harqin-delete "a" #'harqin-archive "R" #'harqin-rename "i" #'harqin--show-status
   "b" #'harqin-backup "r" #'harqin-restore "g" #'harqin-refresh "?" #'describe-mode)
 
 (keymap-set harqin-home-mode-map "m" #'harqin-mark)
@@ -822,7 +822,8 @@ The asterisk on Antigravity denotes desktop sessions (automatic transfer).
 Press i for status and terminal address.
 
 Mark with m and unmark with u.  Use * for all filtered sessions or U
-to clear marks.  With marks, a archives them and C-u a unarchives them.
+to clear marks.  D permanently deletes marked sessions or the current one.
+With marks, a archives them and C-u a unarchives them.
 Sessions hidden by a new project or search filter lose their marks.
 Press h to preview projects with j/k.  Use l or RET to accept,
 or Escape or C-g to cancel."

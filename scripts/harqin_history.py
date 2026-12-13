@@ -495,6 +495,9 @@ def sync(db):
         db.execute("UPDATE sessions SET native=0 WHERE native=1")
         db.executemany("UPDATE sessions SET native=1 WHERE uid=?", native_ids)
         for args in changes:
+            # A native deletion may have committed while we parsed the file.
+            if args[0] in ("agy", "kiro") and not Path(json.loads(args[6])[1]).is_file():
+                continue
             store(db, *args)
         merge_codex_pages(db, redirects)
         try:
@@ -605,7 +608,140 @@ def archive_many(db, value, uids):
     return len(unique)
 
 
+def kiro_delete_directory(sid):
+    """Reject IDs also present in older flat files or shared storage."""
+    legacy = HOME / ".local/share/kiro-cli/data.sqlite3"
+    if legacy.exists():
+        with reader(legacy) as src:
+            if src.execute("SELECT 1 FROM conversations_v2 WHERE conversation_id=?", (sid,)).fetchone():
+                raise ValueError("Shared Kiro database session")
+
+    def fail(error):
+        raise error
+
+    matches = []
+    for folder, dirs, files in os.walk(HOME / ".kiro/sessions", onerror=fail):
+        if sid in dirs:
+            matches.append(Path(folder) / sid)
+        for name in files:
+            if not name.endswith(".jsonl"):
+                continue
+            path = Path(folder) / name
+            if name == "messages.jsonl" and path.parent.name.startswith("sess_"):
+                continue
+            meta = path.with_suffix(".json")
+            if meta.name in files:
+                if meta.is_symlink() or not meta.is_file():
+                    raise ValueError("Unsafe Kiro metadata")
+                info = json.loads(meta.read_text(encoding="utf8"))
+                if sid in (path.stem, info.get("session_id")):
+                    raise ValueError("Ambiguous Kiro session")
+    if len(matches) != 1:
+        raise ValueError("Missing or ambiguous Kiro directory")
+    if any(p.name.endswith(".lock") and p.name != "session.lock" for p in matches[0].iterdir()):
+        raise ValueError("Cannot verify additional Kiro locks")
+    return matches[0]
+
+
+def delete_sources(agent, sid, stamp):
+    """Derive native paths independently of the index, including restored rows."""
+    if agent == "agy":
+        root = HOME / ".gemini/antigravity-cli"
+        transcript_path = root / "brain" / sid / ".system_generated/logs/transcript.jsonl"
+        metadata = root / "conversations" / (sid + ".db")
+        lock = root / "presence" / (sid + ".lock")
+    elif agent == "kiro" and sid.startswith("sess_"):
+        # Only v3 directory sessions with a unique ID and a dedicated lock.
+        directory = kiro_delete_directory(sid)
+        transcript_path = directory / "messages.jsonl"
+        metadata = directory / "session.json"
+        lock = directory / "session.lock"
+    else:
+        raise ValueError("No verified native deletion method for this session")
+    for path in (transcript_path, metadata, lock):
+        if (path.resolve(strict=True) != path or not path.is_file()
+                or path.stat().st_nlink != 1 or path.stat().st_uid != os.getuid()):
+            raise ValueError("Unsafe or shared session file")
+    if agent == "kiro":
+        info = json.loads(metadata.read_text(encoding="utf8"))
+        if info.get("session_id", sid) != sid or info.get("sessionId", sid) != sid:
+            raise ValueError("Kiro session ID mismatch")
+    stat = transcript_path.stat()
+    if json.loads(stamp)[:4] != [2, str(transcript_path), stat.st_mtime_ns, stat.st_size]:
+        raise ValueError("Session changed. Refresh History first")
+    return transcript_path, metadata, lock
+
+
+def delete_one(db, uid):
+    from harqin_sessions import acp_delete, kiro_owner, owner
+    agent, sid = uid.split(":")
+    row = db.execute("SELECT stamp,native FROM sessions WHERE uid=? AND agent=? AND sid=?",
+                     (uid, agent, sid)).fetchone()
+    if not row or not row["native"]:
+        raise ValueError("No current native session")
+    if not sys.platform.startswith("linux"):
+        raise ValueError("Cannot verify ownership on this platform")
+    if owner(agent, sid):
+        raise ValueError("Session in use")
+    transcript_path, metadata, lock = delete_sources(agent, sid, row["stamp"])
+
+    @contextlib.contextmanager
+    def guard():
+        import fcntl
+        # The display snapshot can be stale. Hold both Linux advisory lock
+        # types through the RPC, including the interval after initialization.
+        if (kiro_owner(sid, strict=True) if agent == "kiro" else owner(agent, sid)):
+            raise ValueError("Session in use")
+        with open(lock, "r+b", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            current = delete_sources(agent, sid, row["stamp"])
+            if (current != (transcript_path, metadata, lock)
+                    or not os.path.samestat(os.fstat(handle.fileno()), lock.stat())
+                    or (agent == "kiro" and lock.stat().st_size)):
+                raise ValueError("Cannot verify session lock")
+            yield
+
+    acp_delete(agent, sid, guard)
+    for path in (transcript_path, metadata):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise RuntimeError("Native session files remain")
+    db.execute("DELETE FROM session_projects WHERE uid=?", (uid,))
+    db.execute("DELETE FROM sessions WHERE uid=?", (uid,))
+
+
+def delete_many(db, uids):
+    if not isinstance(uids, list) or not uids or not all(isinstance(uid, str) for uid in uids):
+        raise ValueError("Expected a nonempty list of session IDs")
+    for uid in uids:
+        check_uid(uid)
+    results = []
+    for uid in dict.fromkeys(uids):
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                delete_one(db, uid)
+            status, reason = "deleted", ""
+        except FileNotFoundError:
+            status, reason = "skipped", "Missing CLI, native files or session lock"
+        except BlockingIOError:
+            status, reason = "skipped", "Session lock busy"
+        except (json.JSONDecodeError, UnicodeError):
+            status, reason = "failed", "Invalid metadata or CLI response. Check native storage"
+        except ValueError as exc:
+            status, reason = "skipped", str(exc)
+        except (RuntimeError, OSError, sqlite3.Error, TypeError, KeyError, AttributeError):
+            status, reason = "failed", "Check native storage and refresh. Harqin entry retained"
+        results.append(dict(uid=uid, status=status, reason=reason))
+    return results
+
+
 def run(db, op, args):
+    if op == "delete-many":
+        return delete_many(db, *args)
     if op == "dashboard":
         return projects.dashboard(db, ROOT, listing, *args)
     if op == "projects":
