@@ -833,7 +833,8 @@ The asterisk on Antigravity denotes desktop sessions (automatic transfer).
 Press i for status, terminal address or the PID of a locked session.
 
 Mark with m and unmark with u.  Use * for all filtered sessions or U
-to clear marks.  D permanently deletes marked sessions or the current one.
+to clear marks.  D asks to delete marked sessions or the current one.
+For busy sessions D offers s to switch or read, i to inspect and q to cancel.
 With marks, a archives them and C-u a unarchives them.
 Sessions hidden by a new project or search filter lose their marks.
 Press h to preview projects with j/k.  Use l or RET to accept,
