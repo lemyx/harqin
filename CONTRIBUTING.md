@@ -29,7 +29,7 @@ cd ../harqin-issue-42
 
 ## 3. 在本机复现和修复
 
-阅读 [README](README.org) 中的依赖说明。开发时让 Emacs 的 `load-path` 优先指向当前检出的仓库。避免同时加载多个 Harqin 副本。个人快捷键和发行版设置留在用户自己的 Emacs 配置中。
+阅读 [README](README.md) 中的依赖说明。开发时让 Emacs 的 `load-path` 优先指向当前检出的仓库。避免同时加载多个 Harqin 副本。个人快捷键和发行版设置留在用户自己的 Emacs 配置中。
 
 ```sh
 make test

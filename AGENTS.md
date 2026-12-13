@@ -1,6 +1,6 @@
 # Harqin 开发指南
 
-在 `lemyx/harqin` 中，维护者手动指定 Issue，Agent 负责复现、实现、验证和回报，维护者审核合并。启用[本机监听器](docs/issue-listener.md)后可自动接收维护者的新 Issue 和命令。安装要求见 [README](README.org)，协作示例见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+在 `lemyx/harqin` 中，维护者手动指定 Issue，Agent 负责复现、实现、验证和回报，维护者审核合并。启用[本机监听器](docs/issue-listener.md)后可自动接收维护者的新 Issue 和命令。安装要求见 [README](README.md)，协作示例见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 接到任务
 
