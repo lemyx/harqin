@@ -1,4 +1,4 @@
-;;; harqin-input-tests.el --- Check Meow and Ghostel input -*- lexical-binding: t; -*-
+;;; harqin-input-tests.el --- Check Meow and Ghostel input -*- lexical-binding: t; no-byte-compile: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 

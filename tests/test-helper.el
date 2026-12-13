@@ -1,4 +1,4 @@
-;;; test-helper.el --- Standalone Harqin ERT test setup -*- lexical-binding: t; -*-
+;;; test-helper.el --- Standalone Harqin ERT test setup -*- lexical-binding: t; no-byte-compile: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 

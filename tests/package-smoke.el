@@ -1,4 +1,4 @@
-;;; package-smoke.el --- Clean installation checks -*- lexical-binding: t; -*-
+;;; package-smoke.el --- Clean installation checks -*- lexical-binding: t; no-byte-compile: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 

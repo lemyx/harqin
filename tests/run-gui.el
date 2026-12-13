@@ -1,4 +1,4 @@
-;;; run-gui.el --- Run the integration tests in a real frame -*- lexical-binding: t; -*-
+;;; run-gui.el --- Run the integration tests in a real frame -*- lexical-binding: t; no-byte-compile: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 

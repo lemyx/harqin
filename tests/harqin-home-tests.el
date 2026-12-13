@@ -1,4 +1,4 @@
-;;; harqin-home-tests.el --- Session library tests -*- lexical-binding: t; -*-
+;;; harqin-home-tests.el --- Session library tests -*- lexical-binding: t; no-byte-compile: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
