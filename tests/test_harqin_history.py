@@ -264,6 +264,122 @@ print(json.dumps({'id':2,'result':{}}), flush=True)
         self.assertEqual([r["uid"] for r in self.call("list")], ["codex:" + SID])
         self.assertFalse(self.call("dashboard", "")["assignments"])
 
+    def agy_fixture(self):
+        root = self.root / ".gemini/antigravity-cli"
+        logs = root / "brain" / SID / ".system_generated/logs"
+        self.transcripts = []
+        for name in ("transcript", "transcript_full"):
+            for path in (logs / (name + ".jsonl"), logs / "chunks" / name / "00000000.jsonl"):
+                self.transcripts.append(self.write(path, [{"type": "USER_INPUT", "content": "example"}]))
+        self.lock = self.write(root / "presence" / (SID + ".lock"), [])
+        self.meta = root / "conversations" / (SID + ".db")
+        self.meta.parent.mkdir()
+        with sqlite3.connect(self.meta) as src:
+            src.execute("CREATE TABLE trajectory_meta(cascade_id TEXT)")
+            src.execute("INSERT INTO trajectory_meta VALUES(?)", (SID,))
+        cli = self.root / "agy"
+        cli.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+root = Path.home() / '.gemini/antigravity-cli'
+case = os.getenv('CASE')
+if sys.argv[1] == 'acp':
+    assert json.loads(input())['method'] == 'initialize'
+    caps = {'delete': {}} if case == 'acp-rejected' else {}
+    print(json.dumps({'id':1,'result':{'agentCapabilities':{'sessionCapabilities':caps}}}), flush=True)
+    if caps:
+        assert json.loads(input())['method'] == 'session/delete'
+        print(json.dumps({'id':2,'error':{'code':-1}}))
+    sys.exit()
+assert sys.argv[1:3] == ['conversations', 'clean']
+flag, sid = sys.argv[3:]
+assert sid == '12345678-1234-1234-1234-123456789abc'
+log = root / 'brain' / sid / '.system_generated/logs/transcript_full.jsonl'
+meta = root / 'conversations' / (sid + '.db')
+if flag == '--dry-run' and case == 'changed':
+    log.write_text('newer')
+print('Matched ' + ('2' if case == 'many' else '1') + ' conversation(s) to delete (8 KB on disk):')
+print('  ID     SIZE    MODIFIED    ROLE   TITLE')
+print('  ' + ('other' if case == 'wrong' else sid) + '  8 KB  2026-01-01   main  (untitled)')
+if flag == '--dry-run':
+    print('Dry run only; no changes made.')
+    sys.exit()
+assert flag == '--yes'
+(root / 'called').touch()
+if case == 'refuse':
+    sys.exit(1)
+if case != 'residual':
+    meta.unlink()
+    (root / 'presence' / (sid + '.lock')).unlink()
+if case == 'race':
+    log.write_text('replaced')
+print('Deleted 1 conversation(s), reclaimed 8 KB.')
+""")
+        cli.chmod(0o700)
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
+        self.call("sync")
+        return root
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_agy_native_cleanup(self):
+        import fcntl
+        root = self.agy_fixture()
+        uid = "agy:" + SID
+        self.call("archived", 1, uid)
+        self.call("project-assign", uid, "inbox")
+        keep = [self.write(root / "brain" / SID / ".user_uploaded/sample.txt", ["keep"]),
+                self.write(root / "brain/other/.system_generated/logs/transcript.jsonl", ["keep"]),
+                self.write(self.transcripts[0].parent / "notes.txt", ["keep"])]
+        with self.lock.open("r+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+        self.assertFalse((root / "called").exists())
+        result = self.call("delete-many", [uid, uid, "agy-desktop:" + SID])
+        self.assertEqual([item["status"] for item in result], ["deleted", "skipped"])
+        self.assertFalse(any(p.exists() for p in [self.meta, *self.transcripts]))
+        self.assertTrue(all(p.is_file() for p in keep))
+        self.call("sync")
+        self.assertNotIn(uid, [r["uid"] for r in self.call("list")])
+        self.assertFalse(self.call("dashboard", "")["assignments"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_agy_native_preflight(self):
+        root = self.agy_fixture()
+        uid = "agy:" + SID
+        for case in ("many", "wrong", "acp-rejected", "changed"):
+            with self.subTest(case=case):
+                self.env["CASE"] = case
+                self.assertNotEqual(self.call("delete-many", [uid])[0]["status"], "deleted")
+                self.assertFalse((root / "called").exists())
+        del self.env["CASE"]
+        self.transcripts[-1].unlink()
+        self.transcripts[-1].symlink_to(self.codex)
+        self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+        self.assertFalse((root / "called").exists())
+        self.assertTrue(self.meta.exists() and self.codex.exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_agy_native_unconfirmed(self):
+        root = self.agy_fixture()
+        uid = "agy:" + SID
+        for case in ("refuse", "residual", "race"):
+            with self.subTest(case=case):
+                self.env["CASE"] = case
+                self.assertEqual(self.call("delete-many", [uid])[0]["status"], "failed")
+                self.assertTrue((root / "called").exists())
+                self.assertTrue(all(p.is_file() for p in self.transcripts))
+                self.assertTrue(self.call("get", uid))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_agy_native_wrong_database(self):
+        root = self.agy_fixture()
+        with sqlite3.connect(self.meta) as src:
+            src.execute("UPDATE trajectory_meta SET cascade_id='other'")
+        result = self.call("delete-many", ["agy:" + SID])
+        self.assertEqual(result[0]["status"], "skipped")
+        self.assertFalse((root / "called").exists())
+        self.assertTrue(self.meta.exists() and all(p.exists() for p in self.transcripts))
+
     def codex_delete_fixture(self, archived=False):
         # A test must never resolve the user's real Codex executable.
         cli = self.root / "codex"
