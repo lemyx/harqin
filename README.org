@@ -12,12 +12,15 @@ Harqin（喀喇沁）是 [[https://github.com/ChyuWei/herdrel][Herdrel]] 的独�
 
 ** 安装
 
-已验证的开发环境为 Linux、Emacs 31.1、Herdrel 0.1.0 和 Ghostel 0.64.0。
+Harqin 0.2.0 已在 Linux、Emacs 31.1、Herdrel 0.2.0 和 Ghostel 0.68.0 上验证。
 包声明的最低 Emacs 版本为 30.1。完整的 Markdown 阅读体验需要 Emacs 31.1 和相应扩展。
 
 - 安装 Python 3.9+ 和 SQLite 支持。读取压缩的 Codex 记录还需要命令行 =zstd= 或 Python 3.14 的 =compression.zstd=。
 - 实时终端需要 [[https://github.com/herdrdev/herdr-core][Herdr Core]] 的 =hc=、[[https://github.com/dakra/ghostel][Ghostel]] 原生模块和相应 CLI。确认 Emacs 的 =exec-path= 能找到它们。
 - 只使用历史浏览时无需启动 Core。Meow、Markdown 渲染和图形图标均可选。
+
+从 Harqin 0.1 升级时，先将 Herdrel 和 Ghostel 升级到下方版本，换用匹配的 Ghostel 0.68.0 原生模块，
+再完整重启 Emacs。下面的首次安装示例会跳过已安装的包。历史索引和项目设置沿用原目录。
 
 以下示例使用 Emacs 自带的 =package-vc=。请先配置好可用的包源，包含 MELPA，
 并刷新包索引。安装完整仓库以保留 =scripts/= 和 =icons/=。Ghostel 固定到已验证的终端接口版本。
@@ -27,9 +30,10 @@ Harqin（喀喇沁）是 [[https://github.com/ChyuWei/herdrel][Herdrel]] 的独�
 (unless (package-installed-p 'ghostel)
   (package-vc-install '(ghostel :url "https://github.com/dakra/ghostel.git"
                                 :lisp-dir "lisp")
-                      "v0.64.0"))
+                      "v0.68.0"))
 (unless (package-installed-p 'herdrel)
-  (package-vc-install "https://github.com/ChyuWei/herdrel.git"))
+  (package-vc-install '(herdrel :url "https://github.com/ChyuWei/herdrel.git")
+                      "3200202252a50f8396f13af05eef9c55dfd6bf14"))
 (unless (package-installed-p 'harqin)
   (package-vc-install "https://github.com/lemyx/harqin.git"))
 #+end_src
@@ -80,6 +84,10 @@ Harqin 不设置全局快捷键。可以在个人配置中选择自己的前缀�
 =M-x herdrel-menu= 中的 =H= 打开首页，=a= 选择 Agent，=p= 管理项目，=v= 阅读当前终端的会话。
 Agent 菜单中 =g= 为 Antigravity，=o= 为 Codex，=k= 为 Kiro，=a= 为 Claude Code。
 
+- =K= 使用 =herdrel-agent-command= 在当前 =project.el= 项目根目录启动默认 Agent。
+- =D= 在终端或终端列表的会话行上复用工作环境，另行指定要运行的命令。
+- =e= 打开 Herdrel 的 RPC 事件日志。
+
 *** History 和 Active
 
 | 操作 | 按键 |
@@ -99,7 +107,11 @@ Agent 菜单中 =g= 为 Antigravity，=o= 为 Codex，=k= 为 Kiro，=a= 为 Cla
 | 备份、恢复、刷新 | =b= / =r= / =g= |
 
 Active 复用 Herdrel 的实时列表。按 =RET= 连接，=o= 只读旁观，=z= 折叠组，
-=s= 切换排序，=TAB= 返回 History。尚未关联原生会话的运行中终端会先显示为临时入口。
+=TAB= 返回 History。尚未关联原生会话的运行中终端会先显示为临时入口。
+
+- =s= 在分组、机器、优先级之间循环。分组视图按 Harqin 项目组织本机终端，远程终端保留 Core 组。
+- =G= 按显示的项目名或远程组名筛选，留空清除。=m= 设置原生 Core 组，Harqin 项目归属仍由 History 管理。
+- =n= 选择 Agent。=N= 继承当前终端的机器、工作目录和 Core 组，输入新命令。原会话的对话历史留在原终端。
 
 *** 项目与会话
 
@@ -113,6 +125,14 @@ Active 复用 Herdrel 的实时列表。按 =RET= 连接，=o= 只读旁观，=z
   模型上下文中。可按 =v= 阅读本地对话。导入不可用时可能改用自动上下文注入。
 - *自动注入会将历史内容发送给选中的 Agent，可能触发模型请求和费用。*
   只想查阅记录时用 =v=，本地阅读不会提交提示词。
+
+要在终端缓冲区名称中显示本机项目，可以在加载 Harqin 后加入以下配置。
+Home 没有匹配项目时沿用原生组名，手动改过的缓冲区名会保留。
+
+#+begin_src emacs-lisp
+(setq herdrel-vt-buffer-name-fields '(group name program address)
+      herdrel-vt-buffer-name-function #'harqin-terminal-buffer-name)
+#+end_src
 
 *** 终端与阅读页
 
@@ -138,7 +158,7 @@ Herdrel 终端在普通模式下用 =M-v= / =C-v= 翻页，=k= / =C-p= 和 =j= /
 ** 开发与许可
 
 在安装好依赖和 Ghostel 原生模块后运行 =make test=。有图形环境时再运行 =make test-gui=。
-测试使用临时 HOME。详见 [[file:CONTRIBUTING.md][Issue 协作与本机测试流程]]。
+测试使用临时 HOME。详见 [[file:CONTRIBUTING.md][Issue 协作与本机测试流程]] 和 [[file:.github/COMPATIBILITY.md][依赖兼容性检查]]。
 
 Harqin 代码使用 [[file:LICENSE][GPL-3.0-or-later]]。四个 Agent 图标来自 [[https://github.com/lobehub/lobe-icons][Lobe Icons]]
 （@lobehub/icons-static-svg 1.107.0），单独保留 [[file:icons/LICENSE][MIT 许可]]。
