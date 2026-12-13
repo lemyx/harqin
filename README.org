@@ -1,0 +1,144 @@
+#+title: Harqin · 喀喇沁
+
+* Harqin
+
+A local session dashboard for Codex, Claude Code, Kiro and Antigravity in Emacs.
+
+Harqin（喀喇沁）是 [[https://github.com/ChyuWei/herdrel][Herdrel]] 的独立扩展。名字取自内蒙古喀喇沁旗，呼应 Herdr 的牧人意象。
+
+在同一个 Emacs 首页浏览本机历史、切回正在运行的终端，或用另一个 Agent 继续工作。
+项目按工作主题组织。比如一个「发布新版」项目可以关联前端、后端和文档仓库，
+一个「旅行计划」项目可以完全没有代码目录。
+
+** 安装
+
+已验证的开发环境为 Linux、Emacs 31.1、Herdrel 0.1.0 和 Ghostel 0.64.0。
+包声明的最低 Emacs 版本为 30.1。完整的 Markdown 阅读体验需要 Emacs 31.1 和相应扩展。
+
+- 安装 Python 3.9+ 和 SQLite 支持。读取压缩的 Codex 记录还需要命令行 =zstd= 或 Python 3.14 的 =compression.zstd=。
+- 实时终端需要 [[https://github.com/herdrdev/herdr-core][Herdr Core]] 的 =hc=、[[https://github.com/dakra/ghostel][Ghostel]] 原生模块和相应 CLI。确认 Emacs 的 =exec-path= 能找到它们。
+- 只使用历史浏览时无需启动 Core。Meow、Markdown 渲染和图形图标均可选。
+
+以下示例使用 Emacs 自带的 =package-vc=。请先配置好可用的包源，包含 MELPA，
+并刷新包索引。安装完整仓库以保留 =scripts/= 和 =icons/=。Ghostel 固定到已验证的终端接口版本。
+
+#+begin_src emacs-lisp
+(require 'package-vc)
+(unless (package-installed-p 'ghostel)
+  (package-vc-install '(ghostel :url "https://github.com/dakra/ghostel.git"
+                                :lisp-dir "lisp")
+                      "v0.64.0"))
+(unless (package-installed-p 'herdrel)
+  (package-vc-install "https://github.com/ChyuWei/herdrel.git"))
+(unless (package-installed-p 'harqin)
+  (package-vc-install "https://github.com/lemyx/harqin.git"))
+#+end_src
+
+已有依赖时，也可以将开发仓库的根目录加入 =load-path=，直接加载源码。
+不要在同一个 Emacs 实例里混用开发副本和安装副本。
+
+** 配置
+
+#+begin_src emacs-lisp
+(require 'harqin)
+(setq harqin-open-at-startup t
+      harqin-default-tab 'history
+      harqin-agents '(agy codex kiro claude)
+      harqin-transcript-renderer 'auto)
+(harqin-global-mode 1)
+#+end_src
+
+执行 =M-x harqin= 打开首页。启用自动首页后，打开文件启动 Emacs 时仍优先显示文件。
+=harqin-global-mode= 管理菜单、刷新钩子和可选集成。关闭时保留已连接的终端。
+Harqin 不设置全局快捷键。可以在个人配置中选择自己的前缀。
+
+#+begin_src emacs-lisp
+(keymap-global-set "C-c H" #'herdrel-menu)
+;; Optional, for an existing Meow setup
+(with-eval-after-load 'meow
+  (setf (alist-get ?h meow-keypad-start-keys nil t) nil)
+  (meow-leader-define-key '("h" . herdrel-menu)))
+#+end_src
+
+使用 =M-x customize-group RET harqin RET= 查看设置。建议在启用模式前设置以下选项。
+修改启动项、表格测量或 Meow 集成后，重新启用全局模式。
+
+| 选项 | 默认值 | 用途 |
+|------+--------+------|
+| =harqin-open-at-startup= | nil | 在空白启动页打开 Home |
+| =harqin-default-tab= | history | 首次打开 History 或 Active |
+| =harqin-agents= | (agy codex kiro claude) | 启动和继续菜单的项目及顺序，历史仍保留全部来源 |
+| =harqin-enable-meow= | nil | 为已启用 Meow 的终端提供普通模式导航 |
+| =harqin-enable-icons= | t | 图形界面显示本地 SVG，缺失时回退为文字 |
+| =harqin-enable-jump= | t | 用 Avy 标签跳转到项目或会话 |
+| =harqin-transcript-renderer= | auto | auto、markdown-ts 或 plain |
+| =harqin-enable-table-alignment= | t | 混合字体表格按像素对齐，已有相同设置时可关闭 |
+| =harqin-python-command= | python3 | 运行索引工具的解释器路径或命令名 |
+
+** 日常使用
+
+=M-x herdrel-menu= 中的 =H= 打开首页，=a= 选择 Agent，=p= 管理项目，=v= 阅读当前终端的会话。
+Agent 菜单中 =g= 为 Antigravity，=o= 为 Codex，=k= 为 Kiro，=a= 为 Claude Code。
+
+*** History 和 Active
+
+| 操作 | 按键 |
+|------+------|
+| 查看历史和实时终端，来回切换 | =TAB= |
+| 上下选择会话 | =k= / =j= |
+| 显示跳转标签，选择可见项目或会话 | =f= |
+| 按名称选择项目，或进入侧栏预览 | =p= 或 =h= 后用 =j= / =k=，=RET= 确认 |
+| 修改会话的项目归属 | =P= |
+| 搜索正文、标题、项目、修改日期 | =/=，日期例如 =2026-08-11= |
+| 清除搜索，再次按下退出 | =q= |
+| 原生继续、切换 Agent、启动新会话 | =RET= / =c= / =n= |
+| 阅读、Fork、查看状态 | =v= / =F= / =i= |
+| 重命名，归档或取消归档 | =R= / =a= |
+| 标记、取消标记、标记筛选结果、清空标记 | =m= / =u= / =*= / =U= |
+| 批量归档，批量取消归档 | 标记后按 =a= 或 =C-u a= |
+| 备份、恢复、刷新 | =b= / =r= / =g= |
+
+Active 复用 Herdrel 的实时列表。按 =RET= 连接，=o= 只读旁观，=z= 折叠组，
+=s= 切换排序，=TAB= 返回 History。尚未关联原生会话的运行中终端会先显示为临时入口。
+
+*** 项目与会话
+
+=M-x harqin-project-menu= 用于创建、重命名、置顶和归档工作主题，
+也可以关联多个文件夹、选定默认目录或取消关联。手动分配优先，其次按最具体的匹配目录归类。
+未归类的会话进入 Inbox。移动归属不改变会话原始工作目录，也不移动项目文件。
+
+- 同一 Agent 优先通过原生 ID 恢复。Linux 下会检查本机写入者，检测到占用时可重连、
+  Fork 或阅读。其他系统暂不提供同等的进程检测。原生 Fork 取决于 CLI 版本和能力。
+- 跨 Agent 继续时，Codex 和 Claude Code 优先尝试结构化迁移。导入的历史可能只存在于
+  模型上下文中。可按 =v= 阅读本地对话。导入不可用时可能改用自动上下文注入。
+- *自动注入会将历史内容发送给选中的 Agent，可能触发模型请求和费用。*
+  只想查阅记录时用 =v=，本地阅读不会提交提示词。
+
+*** 终端与阅读页
+
+在已有 Meow 配置中设置 =harqin-enable-meow= 为 =t= 并启用 =meow-global-mode=。
+Herdrel 终端在普通模式下用 =M-v= / =C-v= 翻页，=k= / =C-p= 和 =j= / =C-n= 逐行浏览，
+=M-<= 到最早输出，=M->= 返回输入区。按 =i= 输入，=Esc= 返回普通模式。
+全屏 Codex 使用原生滚动，逐行滚动需开启鼠标跟踪。只读旁观和其他终端使用本地滚动记录。
+
+阅读页区分用户和 Agent，支持已有的 Codex 问答选项。安装 =markdown-ts-mode=、
+=markdown-ts-appear= 和 =markdown=、=markdown-inline= 两个 Tree-sitter 语法后，
+可以渲染代码、标题和表格。缺少依赖时可用纯文本阅读。
+
+** 本地数据
+
+索引和备份沿用原目录 =$XDG_DATA_HOME/herdrel-home/=，默认在 =~/.local/share/herdrel-home/=。
+使用旧版个人配置的用户无需转换数据库。切换时请停用旧的首页实现，避免重复安装菜单和钩子。
+
+索引会保存本机用户与 Agent 的对话文本。重命名和归档只影响本地索引。
+备份位于 =backups/= 下，包含历史文本、项目设置和会话归属，*没有加密*。
+恢复会先备份现有资料库，再合并记录。备份无法重建厂商的完整原生状态。
+请勿将数据库、备份、会话正文或日志上传到公开 Issue。
+
+** 开发与许可
+
+在安装好依赖和 Ghostel 原生模块后运行 =make test=。有图形环境时再运行 =make test-gui=。
+测试使用临时 HOME。详见 [[file:CONTRIBUTING.md][Issue 协作与本机测试流程]]。
+
+Harqin 代码使用 [[file:LICENSE][GPL-3.0-or-later]]。四个 Agent 图标来自 [[https://github.com/lobehub/lobe-icons][Lobe Icons]]
+（@lobehub/icons-static-svg 1.107.0），单独保留 [[file:icons/LICENSE][MIT 许可]]。
