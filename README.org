@@ -124,6 +124,16 @@ Agent 菜单中 =g= 为 Antigravity，=o= 为 Codex，=k= 为 Kiro，=a= 为 Cla
 - =D= 在终端或终端列表的会话行上复用工作环境，另行指定要运行的命令。
 - =e= 打开 Herdrel 的 RPC 事件日志。
 
+*** 快速返回面板
+
+=M-x harqin-toggle-home= 在最近使用的 History 或 Active 和最近连接的终端之间切换。
+保留筛选、标记和终端输入。目标在本帧可见时直接选中其窗口，首次打开时使用默认页。
+包不占用全局快捷键。可在个人配置中绑定，例如
+
+#+begin_src emacs-lisp
+(keymap-global-set "C-c j" #'harqin-toggle-home)
+#+end_src
+
 *** History 和 Active
 
 | 操作 | 按键 |

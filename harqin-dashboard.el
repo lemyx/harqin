@@ -950,6 +950,42 @@ or Escape or C-g to cancel."
   (harqin-refresh)
   (when (eq harqin-default-tab 'active) (harqin-show-active)))
 
+(defun harqin--recent-view (terminal)
+  "Find a recent dashboard, or an attached terminal when TERMINAL is non-nil."
+  (seq-find
+   (lambda (buffer)
+     (and (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (if terminal
+                (and (bound-and-true-p herdrel-vt--address)
+                     (bound-and-true-p herdrel-vt--attach-id))
+              (harqin--home-buffer)))))
+   (buffer-list (selected-frame))))
+
+;;;###autoload
+(defun harqin-toggle-home ()
+  "Switch between the last Harqin dashboard and the last attached terminal.
+Reuse visible windows in this frame.  Leave filters, marks and terminal
+input alone.  With no dashboard yet, open the configured initial view."
+  (interactive)
+  (let* ((dashboard (harqin--home-buffer))
+         (target (harqin--recent-view dashboard))
+         (visible (and target (get-buffer-window target))))
+    (cond
+     (visible (select-window visible))
+     ((and dashboard (not target)) (user-error "No attached Herdrel terminal"))
+     (t
+      (when (window-dedicated-p)
+        (select-window (or (get-mru-window nil nil nil t)
+                           (user-error "No ordinary window available"))))
+      (if target
+          (let ((switch-to-buffer-preserve-window-point t))
+            (switch-to-buffer target)
+            ;; Hidden Active buffers skip Core redraws.
+            (when (and harqin--active-home (derived-mode-p 'herdrel-agents-mode))
+              (harqin--render)))
+        (harqin-home))))))
+
 (defun harqin--startup ()
   (when (and (not noninteractive) (equal (buffer-name) "*scratch*")
              (not (buffer-modified-p)) (one-window-p))
