@@ -82,6 +82,11 @@ Harqin 不设置全局快捷键。可以在个人配置中选择自己的前缀�
 | 选项 | 默认值 | 用途 |
 |------+--------+------|
 | =harqin-open-at-startup= | nil | 在空白启动页打开 Home |
+| =harqin-layout= | dashboard | 空白启动时打开全屏面板，设为 =sidebar= 改用侧栏 |
+| =harqin-sidebar-position= | left | 侧栏位置，支持 =left= 和 =right= |
+| =harqin-sidebar-width= | 42 | 侧栏期望宽度（列） |
+| =harqin-sidebar-show-active= | t | 在侧栏显示实时任务 |
+| =harqin-sidebar-show-projects= | t | 在侧栏显示项目树 |
 | =harqin-default-tab= | history | 首次打开 History 或 Active |
 | =harqin-agents= | (agy codex kiro claude) | 启动和继续菜单的项目及顺序，历史仍保留全部来源 |
 | =harqin-yolo-agents= | t | 全部启用 YOLO，设为 nil 沿用 CLI 设置，或用列表指定 Agent |
@@ -133,6 +138,27 @@ Agent 菜单中 =g= 为 Antigravity，=o= 为 Codex，=k= 为 Kiro，=a= 为 Cla
 #+begin_src emacs-lisp
 (keymap-global-set "C-c j" #'harqin-toggle-home)
 #+end_src
+
+*** 常驻侧栏
+
+=M-x harqin-sidebar= 或 Herdrel 菜单的 =h= 打开并选中侧栏。在其他窗口再次调用可回到侧栏，
+侧栏已有焦点时再次调用则隐藏。使用上面的 Meow 配置时，=SPC h h= 进入侧栏，=SPC h H= 打开完整面板。
+侧栏使用 Emacs side window，=C-x 1= 保留它，=C-x o= 默认跳过它。隐藏侧栏不关闭终端。
+
+上方 ACTIVE 按实时优先级显示任务、Agent 图标和终端地址，=!= 表示需要处理。
+下方 PROJECTS 按 History 的项目归属展示会话，首次展开当前项目或 Inbox。
+同一终端可以从实时任务和项目树两个入口进入。侧栏与完整面板共用索引，单独保存搜索和折叠状态。
+
+| 操作 | 按键 |
+|------+------|
+| 移动选择，跳过标题 | =j= / =k= |
+| 展开或折叠项目，在会话行折叠父项目 | =TAB= |
+| 切换项目展开状态，或在主窗口打开会话 | =RET= |
+| 跳到可见任务和会话，或切换项目展开状态 | =f= |
+| 搜索任务和历史，自动展开匹配项目 | =/= |
+| 刷新索引 | =g= |
+| 保留侧栏，返回主窗口 | =l= |
+| 清空搜索，再按一次隐藏侧栏 | =q= |
 
 *** History 和 Active
 

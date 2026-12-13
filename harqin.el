@@ -22,6 +22,7 @@
 (require 'harqin-agent)
 (require 'harqin-dashboard)
 (require 'harqin-active)
+(require 'harqin-sidebar)
 (require 'harqin-transcript)
 (require 'harqin-table)
 
@@ -57,12 +58,14 @@
     (transient-insert-suffix 'herdrel-menu 'herdrel-agents
       '("H" "Session history" harqin-home))
     (transient-insert-suffix 'herdrel-menu 'harqin-home
+      '("h" "Session sidebar" harqin-sidebar))
+    (transient-insert-suffix 'herdrel-menu 'harqin-home
       '("v" "Read transcript" harqin-view-terminal :if harqin--local-terminal-p))))
 
 (defun harqin--menu-disable ()
   "Remove only Harqin's suffixes, preserving other menu extensions."
   (when harqin--menu-keys
-    (dolist (cmd '(harqin-start-agent-menu harqin-project-menu harqin-home
+    (dolist (cmd '(harqin-start-agent-menu harqin-project-menu harqin-home harqin-sidebar
                    harqin-view-terminal herdrel-duplicate herdrel-show-events))
       (transient-remove-suffix 'herdrel-menu cmd))
     (dolist (pair harqin--menu-keys)
@@ -70,7 +73,9 @@
     (setq harqin--menu-keys nil)))
 
 (defconst harqin--hooks
-  '((herdrel-ui-refresh-hook . harqin--core-changed)
+  '((herdrel-ui-refresh-hook . harqin--sidebar-refresh)
+    (harqin--history-updated-hook . harqin--sidebar-indexed)
+    (herdrel-ui-refresh-hook . harqin--core-changed)
     (herdrel-turn-finished-hook . harqin--after-turn)
     (herdrel-state-terminal-finished-hook . harqin--after-turn)
     (enable-theme-functions . harqin--theme-changed)

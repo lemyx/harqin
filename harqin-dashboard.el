@@ -176,7 +176,8 @@ Moving down from the header always enters the session list directly."
 (defun harqin--jump-hint (window pos path &optional project)
   "Show Avy's reversed PATH before the session or PROJECT at POS in WINDOW."
   (let* ((label (apply #'string (reverse path)))
-         (wide (and (not project) (>= harqin--width 96)))
+         (wide (and (not project) (not (derived-mode-p 'harqin-sidebar-mode))
+                    (>= harqin--width 96)))
          ;; Sidebar buttons and narrow sessions start after two literal
          ;; spaces. Wide sessions follow a single alignment space.
          (beg (- pos (if wide 1 2)))
@@ -200,7 +201,8 @@ Moving down from the header always enters the session list directly."
   (unless harqin-enable-jump (user-error "Harqin jump navigation is disabled"))
   (let* ((window (selected-window))
          (sessions (harqin--jump-targets window))
-         (projects (and (>= harqin--width 96) (harqin--jump-targets window t)))
+         (projects (and (or (>= harqin--width 96) (derived-mode-p 'harqin-sidebar-mode))
+                        (harqin--jump-targets window t)))
          (tick (buffer-chars-modified-tick))
          (avy-command 'harqin-jump-session)
          (avy-current-path "")
@@ -227,6 +229,9 @@ Moving down from the header always enters the session list directly."
           (when (= tick (buffer-chars-modified-tick))
             (cond
              ;; Keep point on the old session until the filter saves it.
+             ((and (memq pos projects) (derived-mode-p 'harqin-sidebar-mode))
+              (goto-char pos)
+              (when (string-empty-p harqin--query) (harqin-sidebar-fold)))
              ((memq pos projects) (button-activate (button-at pos)))
              ((memq pos sessions)
               (goto-char pos)
@@ -939,13 +944,24 @@ or Escape or C-g to cancel."
                          (not (equal harqin--width (window-body-width win))))
                 (harqin--render))) nil t))
 
+(declare-function harqin-sidebar "harqin-sidebar" ())
+(declare-function harqin-sidebar-fold "harqin-sidebar" ())
+
+(defun harqin--ensure-home ()
+  "Initialize the shared index buffer without displaying it."
+  (with-current-buffer (get-buffer-create harqin--buffer)
+    (unless (derived-mode-p 'harqin-home-mode)
+      (harqin-home-mode)
+      (setq-local default-directory (expand-file-name "~/")))
+    (current-buffer)))
+
 (defun harqin-home ()
   "Open the local session library and check for new conversations."
   (interactive)
-  (switch-to-buffer (get-buffer-create harqin--buffer))
-  (unless (derived-mode-p 'harqin-home-mode)
-    (setq-local default-directory (expand-file-name "~/"))
-    (harqin-home-mode))
+  (when (window-parameter nil 'window-side)
+    (select-window (or (get-mru-window nil nil t t)
+                       (user-error "No ordinary window available"))))
+  (switch-to-buffer (harqin--ensure-home))
   (harqin--connect-running-core)
   (harqin-refresh)
   (when (eq harqin-default-tab 'active) (harqin-show-active)))
@@ -989,7 +1005,7 @@ input alone.  With no dashboard yet, open the configured initial view."
 (defun harqin--startup ()
   (when (and (not noninteractive) (equal (buffer-name) "*scratch*")
              (not (buffer-modified-p)) (one-window-p))
-    (harqin-home)))
+    (if (eq harqin-layout 'sidebar) (harqin-sidebar) (harqin-home))))
 
 (provide 'harqin-dashboard)
 ;;; harqin-dashboard.el ends here
