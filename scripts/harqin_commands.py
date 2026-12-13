@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Preview or claim a Harqin Issue command for a manually invoked local agent."""
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+from urllib.request import Request, urlopen
+
+REPO = "lemyx/harqin"
+API = "https://api.github.com/repos/" + REPO
+COMMANDS = {
+    "/help": "列出命令和权限",
+    "/review": "评审需求，列出风险和待确认项",
+    "/plan": "整理方案和验收清单",
+    "/implement [codex|claude|kiro|agy]": "按确认的方案在本机开发、测试和提交",
+    "/test [SHA]": "在任务提交上运行本机测试",
+    "/status": "报告本机进度和阻塞项",
+    "/stop": "在安全检查点暂停任务，保留改动",
+    "/resume": "解除暂停，等待下一条命令",
+    "/retry": "重试上次失败的非发布任务",
+    "/pr [SHA]": "推送已验收的任务提交，创建或更新草稿 PR",
+    "/ci [SHA]": "查看 GitHub 检查结果",
+    "/review-pr": "评审关联 PR，不修改代码",
+    "/fix": "在原分支本地修复已确认的评审意见并测试",
+}
+USAGE = {key.split()[0]: key for key in COMMANDS}
+QUERIES = {"/help", "/status", "/ci"}
+
+
+def parse(body):
+    """Only a standalone, unindented command can be a request."""
+    line = body.strip("\r\n").rstrip(" \t")
+    if not line.startswith("/"):
+        return None
+    command, _, arg = line.partition(" ")
+    if command in USAGE:
+        if not arg:
+            return command
+        if command == "/implement" and arg in ("codex", "claude", "kiro", "agy"):
+            return line
+        if command in ("/test", "/pr", "/ci") and re.fullmatch("[0-9a-f]{40}", arg):
+            return line
+    # Do not echo potentially sensitive or executable comment text.
+    raise ValueError("Invalid command. Use " + USAGE.get(command, "/help"))
+
+
+def fetch(url):
+    request = Request(url, headers={"Accept": "application/vnd.github+json",
+                                    "User-Agent": "harqin-commands"})
+    with urlopen(request, timeout=15) as response:
+        return json.load(response)
+
+
+def requests_for(number):
+    """Read a complete, ordered snapshot from the public repository."""
+    repo = fetch(API)
+    owner = repo["owner"]
+    if repo["full_name"] != REPO or owner["type"] != "User":
+        raise ValueError("Unexpected repository or owner")
+    url = f"{API}/issues/{number}"
+    issue = fetch(url)
+    if (issue["url"] != url or "pull_request" in issue or issue["state"] != "open"
+            or issue["locked"]):
+        raise ValueError("Expected an open, unlocked Harqin issue")
+    comments = []
+    for page in range(1, (issue["comments"] + 99) // 100 + 1):
+        comments.extend(fetch(f"{url}/comments?per_page=100&page={page}"))
+    ids = [item["id"] for item in comments]
+    if (len(ids) != issue["comments"] or ids != sorted(set(ids))
+            or any(item["issue_url"] != url for item in comments)):
+        raise ValueError("Comment history changed or incomplete. Read the issue again")
+    for item in comments:
+        user = item.get("user") or {}
+        if (user.get("type") != "User" or user.get("id") != owner["id"]
+                or item.get("performed_via_github_app")
+                or not item.get("created_at") or item["created_at"] != item["updated_at"]):
+            continue
+        body = item.get("body") or ""
+        if body.lstrip("\r\n").startswith("/"):
+            yield item["id"], body
+
+
+def state_path():
+    root = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+    return Path(root) / "harqin-agent" / "commands.sqlite3"
+
+
+def dispatch(number, requests, path, claim=None, finish=None):
+    """Serialize claims across worktrees. Never execute or persist comment text."""
+    write = claim is not None or finish is not None
+    if write:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    database = path if path.exists() or write else ":memory:"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        db.execute("""CREATE TABLE IF NOT EXISTS tasks (
+            issue INTEGER PRIMARY KEY, last_id INTEGER, paused INTEGER,
+            job_id INTEGER, job TEXT, result TEXT)""")
+        row = db.execute("SELECT last_id, paused, job_id, job, result FROM tasks WHERE issue=?",
+                         (number,)).fetchone()
+        last, paused, job_id, job, result = row or (0, False, None, None, None)
+        report = dict(repo=REPO, issue=number, paused=bool(paused), job_id=job_id,
+                      job=job, result=result, last_id=last)
+        if finish:
+            if job_id != finish[0] or result != "running":
+                raise ValueError("No matching running job")
+            db.execute("UPDATE tasks SET result=? WHERE issue=?", (finish[1], number))
+            return dict(report, result=finish[1])
+
+        pending = [(cid, body) for cid, body in requests if cid > last]
+        if not pending:
+            if claim is not None:
+                raise ValueError("No new command to claim")
+            return dict(report, state="waiting" if paused or result == "running" else "idle")
+        # A later request cannot silently replace an unacknowledged stop.
+        cid, body = next((pair for pair in pending if pair[1].strip() == "/stop"), pending[-1])
+        if claim is not None and claim != cid:
+            raise ValueError("Stale comment ID. Preview the issue again")
+        command = parse(body)
+        verb = command.split()[0]
+        action = command
+        if verb == "/retry":
+            if result != "failed" or job.split()[0] == "/pr":
+                raise ValueError("No retryable job. Publishing requires a new /pr")
+            action = job
+        if verb == "/resume" and not paused:
+            raise ValueError("Issue is not paused")
+        if verb not in QUERIES | {"/stop", "/resume"} and (paused or result == "running"):
+            raise ValueError("Issue paused or busy. Check /status")
+        report.update(comment_id=cid, command=command, action=action,
+                      instruction=COMMANDS[USAGE[action.split()[0]]])
+        if verb == "/help":
+            report["help"] = COMMANDS
+        if claim is None:
+            return dict(report, state="preview")
+
+        if verb == "/stop":
+            paused = True
+            if result == "running":
+                result = "stopped"
+        elif verb == "/resume":
+            paused = False
+        elif verb not in QUERIES:
+            job_id, job, result = cid, action, "running"
+        db.execute("INSERT OR REPLACE INTO tasks VALUES (?, ?, ?, ?, ?, ?)",
+                   (number, cid, paused, job_id, job, result))
+        return dict(report, state="claimed", last_id=cid, paused=bool(paused),
+                    job_id=job_id, job=job, result=result)
+
+
+def positive(value):
+    number = int(value)
+    if not 0 < number < 2**63:
+        raise ValueError("Expected a positive ID")
+    return number
+
+
+def main():
+    usage = "\n".join(f"{name}  {hint}" for name, hint in COMMANDS.items())
+    parser = argparse.ArgumentParser(description=__doc__, epilog=usage,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("issue", type=positive)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--claim", type=positive, metavar="COMMENT_ID",
+                      help="recheck and reserve the previewed command without executing it")
+    mode.add_argument("--finish", nargs=2, metavar=("COMMENT_ID", "RESULT"),
+                      help="record done, failed or stopped for the running job")
+    args = parser.parse_args()
+    try:
+        finish = None
+        if args.finish:
+            if args.finish[1] not in ("done", "failed", "stopped"):
+                parser.error("expected done, failed or stopped")
+            finish = positive(args.finish[0]), args.finish[1]
+        requests = [] if finish else list(requests_for(args.issue))
+        output = dispatch(args.issue, requests, state_path(), args.claim, finish)
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error) as exc:
+        sys.exit(f"Cannot dispatch: {exc}")
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

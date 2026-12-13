@@ -1,0 +1,180 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise manual Issue dispatch without a network or a real agent."""
+from concurrent.futures import ThreadPoolExecutor
+import importlib.util
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/harqin_commands.py"
+SPEC = importlib.util.spec_from_file_location("harqin_commands", SCRIPT)
+commands = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(commands)
+SHA = "a1" * 20
+
+
+class Grammar(unittest.TestCase):
+    def test_commands(self):
+        for verb in ("/help", "/review", "/plan", "/implement", "/test", "/pr", "/ci",
+                     "/status", "/stop", "/resume", "/retry", "/review-pr", "/fix"):
+            self.assertEqual(commands.parse(verb), verb)
+        for agent in ("codex", "kiro", "agy", "claude"):
+            line = "/implement " + agent
+            self.assertEqual(commands.parse("\r\n" + line + " \r\n"), line)
+        for verb in ("/pr", "/ci", "/test"):
+            self.assertEqual(commands.parse(verb + " " + SHA), verb + " " + SHA)
+
+    def test_discussion_is_inert(self):
+        for body in ("ok", "@agent /pr", "> /pr", "`/pr`", "    /pr", "\t/pr",
+                     "~~~\n/pr\n~~~", "example\n/pr", "／pr", ""):
+            self.assertIsNone(commands.parse(body))
+
+    def test_invalid_input_never_echoed(self):
+        for body in ("/merge", "/PR", "/pr now", "/pr deadbee", "/pr " + SHA + "a",
+                     "/implement unknown", "/test\n/pr", "/test;secret", "/fix $(secret)"):
+            with self.assertRaises(ValueError) as error:
+                commands.parse(body)
+            self.assertNotIn("secret", str(error.exception))
+
+
+class Source(unittest.TestCase):
+    def setUp(self):
+        self.url = commands.API + "/issues/42"
+        self.owner = dict(type="User", id=7)
+        self.repo = dict(full_name=commands.REPO, owner=self.owner)
+        self.issue = dict(url=self.url, state="open", locked=False, comments=1)
+        self.item = dict(user=self.owner, body="/pr", created_at="t", updated_at="t",
+                         id=10, issue_url=self.url)
+
+    def read(self, items):
+        self.issue["comments"] = len(items)
+        with patch.object(commands, "fetch", side_effect=[self.repo, self.issue, items]):
+            return list(commands.requests_for(42))
+
+    def test_only_owner_original_comments(self):
+        others = [dict(user=None), dict(user=dict(type="Bot", id=7)),
+                  dict(user=dict(type="User", id=8), author_association="OWNER"),
+                  dict(performed_via_github_app={"id": 1}), dict(updated_at="later"),
+                  dict(body="let us discuss /pr"), dict(body=None)]
+        items = [dict(self.item, id=i, **change) for i, change in enumerate(others, 1)]
+        self.assertEqual(self.read(items + [self.item]), [(10, "/pr")])
+
+    def test_wrong_target(self):
+        for change in (dict(state="closed"), dict(locked=True), dict(url="other"),
+                       dict(pull_request={})):
+            with patch.dict(self.issue, change), self.assertRaises(ValueError):
+                self.read([self.item])
+        with self.assertRaises(ValueError):
+            self.read([dict(self.item, issue_url="other")])
+        self.repo["full_name"] = "example/other"
+        with self.assertRaises(ValueError):
+            self.read([self.item])
+
+    def test_pagination_and_partial_history(self):
+        self.issue["comments"] = 101
+        page = [dict(self.item, id=i) for i in range(1, 101)]
+        for end in ([], [page[-1]], [dict(self.item, id=101, body="/stop")]):
+            with patch.object(commands, "fetch", side_effect=[self.repo, self.issue, page, end]) as get:
+                if end and end[0]["id"] == 101:
+                    self.assertEqual(list(commands.requests_for(42))[-1], (101, "/stop"))
+                else:
+                    with self.assertRaises(ValueError):
+                        list(commands.requests_for(42))
+                get.assert_called_with(self.url + "/comments?per_page=100&page=2")
+
+
+class Dispatch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "state" / "commands.sqlite3"
+
+    def run_command(self, requests=(), claim=None, finish=None, issue=42):
+        return commands.dispatch(issue, requests, self.path, claim, finish)
+
+    def test_preview_then_claim_latest_once(self):
+        items = [(1, "/pr"), (2, "/implement kiro")]
+        self.assertEqual(self.run_command(items)["state"], "preview")
+        self.assertFalse(self.path.exists())
+        with self.assertRaises(ValueError):
+            self.run_command(items, 1)
+        job = self.run_command(items, 2)
+        self.assertEqual((job["job"], job["result"]), ("/implement kiro", "running"))
+        self.assertEqual(self.run_command(items)["state"], "waiting")
+        with self.assertRaises(ValueError):
+            self.run_command(items, 2)
+        with self.assertRaises(ValueError):
+            self.run_command([(3, "/fix")], 3)
+        with self.assertRaises(ValueError):
+            self.run_command(finish=(1, "done"))
+        self.run_command(finish=(2, "done"))
+        self.assertEqual(self.run_command(items[:1])["state"], "idle")
+        self.assertEqual(self.run_command(issue=43)["last_id"], 0)
+
+    def test_racing_claims(self):
+        def claim(_):
+            try:
+                return self.run_command([(1, "/plan")], 1)["state"]
+            except ValueError:
+                return "rejected"
+        with ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(pool.map(claim, range(2)), ["claimed", "rejected"])
+
+    def test_stop_precedes_work_and_resume_never_publishes(self):
+        self.run_command([(1, "/implement")], 1)
+        items = [(2, "/stop"), (3, "/pr")]
+        self.assertEqual(self.run_command(items)["command"], "/stop")
+        with self.assertRaises(ValueError):
+            self.run_command(items, 3)
+        stopped = self.run_command(items, 2)
+        self.assertTrue(stopped["paused"])
+        self.assertEqual(stopped["result"], "stopped")
+        with self.assertRaises(ValueError):
+            self.run_command(items, 3)
+        resumed = self.run_command(items + [(4, "/resume")], 4)
+        self.assertFalse(resumed["paused"])
+        self.assertEqual(self.run_command(items)["state"], "idle")
+
+    def test_queries_preserve_failed_job_and_retry_scope(self):
+        self.run_command([(1, "/test " + SHA)], 1)
+        self.run_command(finish=(1, "failed"))
+        for cid, query in enumerate(("/status", "/ci", "/help"), 2):
+            report = self.run_command([(cid, query)], cid)
+            self.assertEqual(report["job_id"], 1)
+        self.assertIn("/implement [codex|claude|kiro|agy]", report["help"])
+        retry = self.run_command([(5, "/retry")], 5)
+        self.assertEqual(retry["action"], "/test " + SHA)
+        self.run_command(finish=(5, "done"))
+        with self.assertRaises(ValueError):
+            self.run_command([(6, "/retry")], 6)
+
+    def test_publish_requires_a_fresh_request(self):
+        self.run_command([(1, "/pr")], 1)
+        self.run_command(finish=(1, "failed"))
+        with self.assertRaises(ValueError):
+            self.run_command([(2, "/retry")], 2)
+        with self.assertRaises(ValueError):
+            self.run_command([(3, "/pr"), (4, "/unknown")], 3)
+        self.assertEqual(self.run_command([(5, "/pr " + SHA)], 5)["job_id"], 5)
+
+    def test_cli_rechecks_before_claim_and_finishes_offline(self):
+        def invoke(*args):
+            with patch.object(sys, "argv", [str(SCRIPT), "42", *args]), patch(
+                    "sys.stdout", new_callable=io.StringIO) as output:
+                commands.main()
+                return json.loads(output.getvalue())
+
+        snapshots = [[(1, "/pr")], [(1, "/pr"), (2, "/stop")], [(3, "/plan")]]
+        with patch.object(commands, "state_path", return_value=self.path), patch.object(
+                commands, "requests_for", side_effect=snapshots) as read:
+            self.assertEqual(invoke()["comment_id"], 1)
+            with self.assertRaisesRegex(SystemExit, "Stale"):
+                invoke("--claim", "1")
+            self.assertEqual(self.run_command()["last_id"], 0)
+            self.assertEqual(invoke("--claim", "3")["action"], "/plan")
+            self.assertEqual(invoke("--finish", "3", "done")["result"], "done")
+            self.assertEqual(read.call_count, 3)
