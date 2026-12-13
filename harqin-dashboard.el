@@ -387,16 +387,38 @@ Moving down from the header always enters the session list directly."
           (archived "Archived")
           (t "History"))))
 
+(defun harqin--fork-info (row)
+  "Describe ROW's direct parent even if it is outside the current filter."
+  (when-let* ((uid (plist-get row :fork_parent)))
+    (format "Fork of %s  (%s)" (or (plist-get row :fork_title) "unavailable parent") uid)))
+
+(defun harqin-parent-session ()
+  "Select the parent of this fork without resuming it.
+Clear only filters that hide the parent."
+  (interactive)
+  (let ((uid (plist-get (harqin--at-point) :fork_parent)))
+    (unless uid (user-error "No recorded parent for this session"))
+    (when (assoc uid harqin--filtered)
+      (setq harqin--query "")
+      (harqin--read-dashboard))
+    (let ((parent (seq-find (lambda (row) (equal uid (plist-get row :uid))) harqin--rows)))
+      (unless parent (user-error "Parent not in History. Refresh with g"))
+      (harqin--remember-session)
+      (when (and harqin--project (not (equal harqin--project (harqin--row-project parent))))
+        (setq harqin--project nil))
+      (harqin--render t uid))))
+
 (defun harqin--show-status ()
   "Show status, project assignment and the original working directory."
   (interactive)
   (let ((row (harqin--at-point)))
-    (message "%s · %s · %s%s · %s" (harqin--agent row) (harqin--status-text row)
+    (message "%s · %s · %s%s · %s%s" (harqin--agent row) (harqin--status-text row)
              (harqin--project-name (harqin--row-project row))
              (pcase (plist-get row :project_source)
                ("manual" " (manual)") ("inherited" " (inherited)")
-               ("workspace" " (workspace)") (_ ""))
-             (if (string-empty-p (plist-get row :cwd)) "No workspace" (plist-get row :cwd)))))
+               ("fork" " (from parent)") ("workspace" " (workspace)") (_ ""))
+             (if (string-empty-p (plist-get row :cwd)) "No workspace" (plist-get row :cwd))
+             (if-let* ((info (harqin--fork-info row))) (concat " · " info) ""))))
 
 (defun harqin--insert-status (row icons column)
   "Center the state icons under the six-column STATUS heading."
@@ -714,6 +736,9 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
         (setq hints (string-replace "p Projects" "p Projects  P Move" hints)))
       (when (and (not marked) (not harqin--project-focus) (<= (+ (length hints) 8) width))
         (setq hints (string-replace "/ Search" "m Mark  / Search" hints)))
+      (when (and (seq-some (lambda (row) (plist-get row :fork_parent)) rows)
+                 (<= (+ (length hints) 10) width))
+        (setq hints (string-replace "F Fork" "F Fork  ^ Parent" hints)))
       (setq header-line-format
             (concat (when marked
                       (propertize (format "  %d marked" (hash-table-count harqin--marks))
@@ -776,11 +801,13 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
           (when status-col (harqin--divider session-col gap))
           (insert (harqin--history-icon row))
           (harqin--place title-col)
-          (let ((item row))
+          (let ((item row)
+                (fork (harqin--fork-info row)))
             (harqin--button
-             (harqin--clean (harqin--title item) title-width)
+             (harqin--clean (concat (when fork "↳ ") (harqin--title item)) title-width)
              (lambda () (harqin-resume item)) 'default
-             (concat (harqin--agent row) " · " (plist-get row :cwd) "\n"
+             (concat (when fork (concat fork "  [^]\n"))
+                     (harqin--agent row) " · " (plist-get row :cwd) "\n"
                      (harqin--title row) "\n" (harqin--summary row :preview))))
           ;; Short and truncated titles share the same right edge.
           (harqin--place (1- width))
@@ -835,6 +862,7 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
 (keymap-set harqin-home-mode-map "u" #'harqin-unmark)
 (keymap-set harqin-home-mode-map "U" #'harqin-unmark-all)
 (keymap-set harqin-home-mode-map "*" #'harqin-mark-all)
+(keymap-set harqin-home-mode-map "^" #'harqin-parent-session)
 (keymap-set harqin-home-mode-map "P" #'harqin-project-move)
 (keymap-set harqin-home-mode-map "f" #'harqin-jump-session)
 (keymap-set harqin-home-mode-map "q" #'harqin--quit)
@@ -852,7 +880,8 @@ Use p to switch projects and P to file a session.  Manage folders and
 projects with \\[harqin-project-menu].  Use R to rename, a to archive or
 unarchive, and TAB to open Active.  Use b to back up or r to restore.
 The asterisk on Antigravity denotes desktop sessions (automatic transfer).
-Press i for status, terminal address or the PID of a locked session.
+Forks are marked ↳.  Press ^ to select the parent without resuming it.
+Press i for status, fork parent, terminal address or lock owner PID.
 
 Mark with m and unmark with u.  Use * for all filtered sessions or U
 to clear marks.  D asks to delete marked sessions or the current one.

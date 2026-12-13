@@ -142,7 +142,7 @@
     (unless (plist-get row :temporary)
       (harqin--call "project-assign" (plist-get row :uid) id))
     (harqin--list)
-    (message "%s" (if (equal id "auto") "Restored automatic workspace matching"
+    (message "%s" (if (equal id "auto") "Restored automatic project matching"
                     (format "Moved to %s" (harqin--project-name id))))))
 
 (defun harqin--project-menu-row ()
@@ -187,7 +187,7 @@
   (harqin--assign-session (harqin--project-target) "inbox"))
 
 (defun harqin--project-auto ()
-  "Forget the override and use the most specific matching workspace."
+  "Forget the override and use automatic project matching."
   (interactive)
   (harqin--assign-session (harqin--project-target) "auto"))
 

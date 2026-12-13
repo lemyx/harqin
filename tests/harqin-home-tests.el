@@ -1999,6 +1999,45 @@
             (should (equal rules (if (display-graphic-p) gui tty))))
           (forward-line 1))))))
 
+(ert-deftest harqin-test-fork-parent ()
+  "Discover a fork and jump by UID, not title, without starting any agent."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (harqin-home-mode)
+      (let* ((child (append '(:uid "codex:child" :fork_parent "codex:demo"
+                             :fork_title "Test" :project "design" :project_source "fork")
+                           harqin-test-row))
+             (parent (append '(:project "design") harqin-test-row))
+             (other (append '(:uid "codex:other") harqin-test-row)))
+        (setq harqin--rows (list child other parent)
+              harqin--catalog '((:id "design" :name "Design" :archived 0))
+              harqin--project "design")
+        (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) 205))
+                  ((symbol-function 'harqin-resume) (lambda (&rest _) (ert-fail "Resumed"))))
+          (harqin--render t)
+          (should (string-search "^ Parent" header-line-format))
+          (should (string-search "↳ Test" (thing-at-point 'line t)))
+          (should (string-search "Fork of Test" (harqin--show-status)))
+          (execute-kbd-macro "^")
+          (should (equal (plist-get (harqin--at-point) :uid) "codex:demo"))
+          (should (equal harqin--project "design"))
+          (should-error (harqin-parent-session) :type 'user-error)
+          (setq harqin--query "child" harqin--rows (list child)
+                harqin--filtered '(("codex:demo" "inbox")))
+          (harqin--render t)
+          (cl-letf (((symbol-function 'harqin--read-dashboard)
+                     (lambda () (setq harqin--rows (list child other harqin-test-row)
+                                      harqin--filtered nil))))
+            (execute-kbd-macro "^"))
+          (should-not harqin--project)
+          (should (string-empty-p harqin--query))
+          (should (equal (plist-get (harqin--at-point) :uid) "codex:demo"))
+          (setq harqin--rows (list child) harqin--query "keep")
+          (harqin--render t)
+          (should-error (harqin-parent-session) :type 'user-error)
+          (should (equal harqin--query "keep")))))))
+
 (ert-deftest harqin-test-project-menu-hint ()
   "Use the available menu binding without changing the project picker."
   (with-temp-buffer
