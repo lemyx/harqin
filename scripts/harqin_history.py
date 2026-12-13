@@ -1,0 +1,675 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Local transcript library for the Harqin Emacs home buffer (Python 3.9+)."""
+import contextlib
+import gzip
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from typing import NamedTuple, Optional
+from urllib.parse import unquote
+
+import harqin_projects as projects
+
+HOME = Path.home()
+# Retain the original on-disk format and directory across upgrades.
+ROOT = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "herdrel-home"
+AGENTS = ("codex", "claude", "agy", "agy-desktop", "kiro")
+FORMAT = "herdrel-history-v1"
+ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")
+
+
+def connect():
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = sqlite3.connect(ROOT / "history.sqlite3", timeout=5)
+    db.row_factory = sqlite3.Row
+    db.execute("""CREATE TABLE IF NOT EXISTS sessions (
+        uid TEXT PRIMARY KEY, agent TEXT, sid TEXT, cwd TEXT, updated INTEGER,
+        title TEXT, turns INTEGER, preview TEXT, body TEXT, stamp TEXT,
+        native INTEGER, archived INTEGER, alias TEXT DEFAULT '')""")
+    # Old backups lack source metadata. Remember only the excluded IDs so
+    # restoring one cannot revive a child whose rollout has since disappeared.
+    db.execute("CREATE TABLE IF NOT EXISTS codex_internal (sid TEXT PRIMARY KEY)")
+    projects.setup(db)
+    return db
+
+
+@contextlib.contextmanager
+def reader(path):
+    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
+                                           timeout=1)) as db:
+        yield db
+
+
+@contextlib.contextmanager
+def stream(path):
+    if path.suffix != ".zst":
+        with path.open(encoding="utf8", errors="replace") as src:
+            yield src
+        return
+    try:
+        from compression import zstd
+    except ImportError:
+        if not shutil.which("zstd"):
+            raise OSError("Compressed history requires zstd or Python 3.14")
+        with subprocess.Popen(["zstd", "-dc", "--", str(path)], stdout=subprocess.PIPE,
+                              encoding="utf8", errors="replace") as proc:
+            yield proc.stdout
+            if proc.wait():
+                raise ValueError("Cannot decompress history")
+    else:
+        try:
+            with zstd.open(path, "rt", encoding="utf8", errors="replace") as src:
+                yield src
+        except zstd.ZstdError as exc:
+            raise OSError("Cannot decompress history") from exc
+
+
+def records(path):
+    with stream(path) as src:
+        for line in src:
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # A running CLI may still be writing the last line.
+            if isinstance(item, dict):
+                yield item
+
+
+def text(value):
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        return "\n".join(text(block.get("text") or block.get("data"))
+                         for block in value if isinstance(block, dict)
+                         and (block.get("type") or block.get("kind"))
+                         in ("text", "input_text", "output_text")).strip()
+    return ""
+
+
+def compact(value, limit):
+    return " ".join(value.split())[:limit]
+
+
+def transcript(path, agent, limit=None):
+    """Only exchange user and assistant text, never tool payloads or reasoning."""
+    messages, events = [], []
+    cwd = title = ""
+    for ordinal, row in enumerate(records(path)):
+        if limit is not None and ordinal >= limit:
+            break
+        kind = row.get("type")
+        data = row.get("payload") or {}
+        role = content = None
+        if agent == "codex":
+            if kind == "session_meta":
+                cwd = data.get("cwd", "")
+            elif kind == "event_msg":
+                who = {"user_message": "user", "agent_message": "assistant"}.get(data.get("type"))
+                if who and text(data.get("message")):
+                    events.append([who, text(data["message"])])
+            elif kind == "response_item" and data.get("type") == "message":
+                role, content = data.get("role"), text(data.get("content"))
+                if role == "user" and content.startswith("<user_shell_command>"):
+                    command = re.search(r"<command>(.*?)</command>", content, re.S)
+                    content = "Shell · " + command[1].strip() if command else ""
+                if role == "user" and content.startswith(("<environment_context>", "<permissions ",
+                    "# AGENTS.md instructions", "<turn_aborted>", "<collaboration_mode>")):
+                    continue
+        elif agent == "claude":
+            if row.get("isSidechain") or row.get("isMeta"):
+                continue
+            cwd = row.get("cwd") or cwd
+            title = row.get("customTitle") or title
+            if kind in ("user", "assistant"):
+                role, content = kind, text((row.get("message") or {}).get("content"))
+        elif agent.startswith("agy"):
+            role = {"USER_INPUT": "user", "PLANNER_RESPONSE": "assistant"}.get(kind)
+            content = text(row.get("content"))
+            if role == "user":
+                match = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", content, re.S)
+                if match:
+                    content = match[1].strip()
+        elif agent == "kiro":
+            role = data.get("type") or row.get("kind")
+            content = text((data or row.get("data") or {}).get("content"))
+        if role in ("user", "assistant") and content:
+            messages.append([role, content])
+    return cwd, title, messages or events
+
+
+class CodexPage(NamedTuple):
+    path: Path
+    start: Optional[int]
+    legacy_id: str
+    archived: bool
+
+
+def codex_is_internal(thread_source, source):
+    """Classify by origin, never by title, parent ID or fork ancestry."""
+    if thread_source in ("subagent", "guardian_review"):
+        return True
+    if thread_source == "user":
+        return False
+    # Older Codex versions serialize the rollout's source object in SQLite.
+    if isinstance(source, str) and source.lstrip().startswith("{"):
+        with contextlib.suppress(json.JSONDecodeError):
+            source = json.loads(source)
+    if isinstance(source, dict):
+        return "subagent" in source or "guardian_review" in source
+    return source in ("subagent", "guardian_review")
+
+
+def codex_index(root):
+    titles, current, internal = {}, {}, set()
+    index = root / "session_index.jsonl"
+    if index.is_file():
+        titles.update((r.get("id"), r.get("thread_name")) for r in records(index))
+    for state in sorted(root.glob("state_*.sqlite"), reverse=True):
+        with contextlib.suppress(sqlite3.Error), reader(state) as db:
+            columns = {r[1] for r in db.execute("PRAGMA table_info(threads)")}
+            fields = [k if k in columns else "NULL"
+                      for k in ("title", "rollout_path", "thread_source", "source")]
+            for sid, title, path, kind, source in db.execute(
+                    "SELECT id," + ",".join(fields) + " FROM threads"):
+                if codex_is_internal(kind, source):
+                    internal.add(sid)
+                if title:
+                    titles.setdefault(sid, title)
+                if path:
+                    current.setdefault(sid, Path(path))
+    return titles, current, internal
+
+
+def codex_sources(db, warnings):
+    """Group user rollouts and identify internal threads across all pages."""
+    root = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
+    titles, current, internal = codex_index(root)
+    internal.update(sid for sid, in db.execute("SELECT sid FROM codex_internal"))
+    by_path = {path: sid for sid, path in current.items()}
+    groups = {}
+    for folder in ("sessions", "archived_sessions"):
+        for path in (root / folder).rglob("*.jsonl*"):
+            # A continuation is named ...-<thread UUID>_<page UUID>.jsonl.
+            match = re.search(r"([\da-fA-F-]{36})(?:_([\da-fA-F-]{36}))?\.jsonl(?:\.zst)?$", path.name)
+            if not match:
+                continue
+            try:
+                with contextlib.closing(records(path)) as rows:
+                    first = next(rows, {})
+                meta = first["payload"] if first.get("type") == "session_meta" else {}
+                child = codex_is_internal(meta.get("thread_source"), meta.get("source"))
+                # A child may share session_id with its parent. Never mark
+                # that parent as internal when a legacy file lacks id.
+                sid = meta.get("id") or by_path.get(path)
+                if not sid and not child and match[1] not in internal:
+                    sid = meta.get("session_id")
+                sid = sid or match[1]
+                if not ID.fullmatch(sid):
+                    raise ValueError("Invalid Codex thread ID")
+                if child:
+                    internal.add(sid)
+                base = meta.get("history_base") or {}
+                start = base.get("end_ordinal_exclusive") if base.get("thread_id") == sid else None
+                if start is not None and (not isinstance(start, int) or start < 0):
+                    raise ValueError("Invalid Codex page offset")
+                # A .zst version may coexist with the uncompressed rollout.
+                key = path.name.removesuffix(".zst")
+                pages = groups.setdefault(sid, {})
+                if key not in pages or path == current.get(sid) or (
+                        path.suffix != ".zst" and pages[key].path != current.get(sid)):
+                    pages[key] = CodexPage(path, start, match[2] or match[1], folder == "archived_sessions")
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError) as exc:
+                warnings.append("codex " + type(exc).__name__)
+    threads = []
+    for sid, pages in groups.items():
+        if sid in internal:
+            # Older versions indexed a continuation's page UUID as a thread.
+            internal.update(p.legacy_id for p in pages.values()
+                            if p.legacy_id not in groups and p.legacy_id not in current)
+            continue
+        ordered = [pages[key] for key in sorted(pages)]
+        for i, page in enumerate(ordered):
+            if page.path == current.get(sid):
+                ordered = ordered[:i + 1]
+                break
+        threads.append((sid, ordered, titles.get(sid)))
+    return threads, internal
+
+
+def prune_codex_internal(db, internal):
+    """Remove only confirmed background records from Harqin's own cache."""
+    db.executemany("INSERT OR IGNORE INTO codex_internal VALUES (?)",
+                   ((sid,) for sid in internal))
+    db.execute("""DELETE FROM sessions WHERE agent='codex'
+                  AND sid IN (SELECT sid FROM codex_internal)""")
+    db.execute("""DELETE FROM session_projects WHERE uid IN
+                  (SELECT 'codex:' || sid FROM codex_internal)""")
+
+
+def codex_page_limits(pages):
+    """Yield pages newest first with the prefix retained after each rollback."""
+    end = None
+    for page in reversed(pages):
+        start = page.start
+        yield page, None if end is None else max(0, end - (start or 0))
+        if start is not None:
+            end = start if end is None else min(end, start)
+
+
+def codex_transcript(pages):
+    chunks, cwd = [], ""
+    for page, limit in codex_page_limits(pages):
+        project, _, body = transcript(page.path, "codex", limit)
+        cwd = cwd or project
+        chunks.append(body)
+    return cwd, [message for chunk in reversed(chunks) for message in chunk]
+
+
+QUESTION_TOOL = "request_user_input_async"
+
+
+def question_replies(body):
+    """Yield valid reply keys from complete user messages in the saved transcript."""
+    tag = "<send_user_message_question_reply>"
+    closing = "</send_user_message_question_reply>"
+    fields = ("questionItemId", "question", "answer")
+    for role, message in body:
+        if role != "user" or not message.startswith(tag) or not message.endswith(closing):
+            continue
+        try:
+            items = json.loads(message[len(tag):-len(closing)])
+        except ValueError:
+            continue
+        if not isinstance(items, list) or not all(
+                isinstance(item, dict) and all(isinstance(item.get(k), str) for k in fields)
+                for item in items):
+            continue
+        for item in items:
+            key = item["questionItemId"]
+            try:
+                ref = json.loads(key)
+            except ValueError:
+                continue
+            if (isinstance(ref, list) and len(ref) == 3 and ref[0] == QUESTION_TOOL
+                    and isinstance(ref[1], str) and ref[1] and type(ref[2]) is int and ref[2] >= 0):
+                yield key, item["question"], ref[1], ref[2]
+
+
+def question_options(db, uid):
+    """Look up only the options needed by the reader. Never change stored messages."""
+    row = db.execute("SELECT sid,body FROM sessions WHERE uid=? AND agent='codex'", (uid,)).fetchone()
+    if not row:
+        return []
+    sid, body = row
+    try:
+        replies = list(question_replies(json.loads(body)))
+        if not replies:
+            return []
+        wanted = {reply[2] for reply in replies}
+        threads, _ = codex_sources(db, [])
+        pages = next((pages for thread, pages, _ in threads if thread == sid), [])
+        calls = {}
+        for page, limit in codex_page_limits(pages):
+            for ordinal, entry in enumerate(records(page.path)):
+                if limit is not None and ordinal >= limit:
+                    break
+                call = entry.get("payload")
+                if (entry.get("type") != "response_item" or not isinstance(call, dict)
+                        or call.get("type") != "function_call" or call.get("name") != QUESTION_TOOL):
+                    continue
+                call_id = call.get("call_id")
+                if not isinstance(call_id, str) or call_id not in wanted:
+                    continue
+                if call_id in calls:
+                    calls[call_id] = None  # Never guess between duplicate calls.
+                    continue
+                calls[call_id] = None
+                with contextlib.suppress(TypeError, ValueError):
+                    args = json.loads(call.get("arguments"))
+                    if isinstance(args, dict) and isinstance(args.get("questions"), list):
+                        calls[call_id] = args["questions"]
+    except (OSError, EOFError, ValueError, TypeError, AttributeError, RecursionError):
+        return []
+    result = []
+    for key, title, call_id, index in replies:
+        questions = calls.get(call_id)
+        if not questions or index >= len(questions):
+            continue
+        item = questions[index]
+        if not isinstance(item, dict) or item.get("title") != title:
+            continue
+        options = item.get("options")
+        if isinstance(options, list) and options and all(isinstance(o, str) for o in options):
+            result.append([key, title, options])
+    return result
+
+
+def codex_change(sid, pages, title, previous=None):
+    """Construct one index entry, invalidated by changes to any retained page."""
+    files = [(page.path, page.path.stat()) for page in pages]
+    stamp = json.dumps([3, [[str(p), st.st_mtime_ns, st.st_size] for p, st in files], title])
+    if previous == stamp:
+        return None
+    cwd, body = codex_transcript(pages)
+    archived = pages[-1].archived
+    if body:
+        return ("codex", sid, cwd, int(files[-1][1].st_mtime), title, body, stamp,
+                not archived, archived)
+
+
+def agy_project(database):
+    if database.exists():
+        with contextlib.suppress(sqlite3.Error), reader(database) as db:
+            for data, in db.execute("SELECT data FROM trajectory_metadata_blob"):
+                match = re.search(rb"file://(/[^\x00-\x20]+)", data)
+                if match:
+                    return unquote(match[1].decode("utf8", "replace"))
+    return ""
+
+
+def sources(warnings):
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
+    for path in (root / "projects").glob("*/*.jsonl"):
+        if not path.stem.startswith("agent-"):
+            yield "claude", path.stem, path, "", "", False, None
+    for folder, agent in (("antigravity-cli", "agy"), ("antigravity", "agy-desktop")):
+        root = HOME / ".gemini" / folder
+        for path in (root / "brain").glob("*/.system_generated/logs/transcript.jsonl"):
+            sid = path.parents[2].name
+            database = root / "conversations" / (sid + ".db")
+            yield agent, sid, path, "", agy_project(database), False, database
+    for path in (HOME / ".kiro/sessions").rglob("*.jsonl"):
+        current = path.name == "messages.jsonl" and path.parent.name.startswith("sess_")
+        if not current and not path.with_suffix(".json").exists():
+            continue
+        meta = path.with_name("session.json") if current else path.with_suffix(".json")
+        try:
+            data = json.loads(meta.read_text()) if meta.is_file() else {}
+            sid = path.parent.name if current else data.get("session_id") or path.stem
+            cwd = data.get("cwd") or (data.get("workspacePaths") or [""])[0]
+            yield "kiro", sid, path, data.get("title"), cwd, False, None
+        except (OSError, ValueError, TypeError, AttributeError):
+            warnings.append("Kiro metadata")
+
+
+def store(db, agent, sid, cwd, updated, title, body, stamp, native, archived):
+    if not body or not ID.fullmatch(sid):
+        return
+    first = next((s for role, s in body if role == "user"), body[0][1])
+    db.execute("""INSERT INTO sessions
+        (uid,agent,sid,cwd,updated,title,turns,preview,body,stamp,native,archived)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(uid) DO UPDATE SET cwd=excluded.cwd,updated=excluded.updated,
+        title=excluded.title,turns=excluded.turns,preview=excluded.preview,
+        body=excluded.body,stamp=excluded.stamp,native=excluded.native""",
+        (agent + ":" + sid, agent, sid, cwd or "", updated, compact(title or first, 220),
+         len(body), compact(body[-1][1], 180), json.dumps(body, ensure_ascii=False),
+         stamp, int(native), int(archived)))
+
+
+def sync_kiro(db):
+    path = HOME / ".local/share/kiro-cli/data.sqlite3"
+    if not path.exists():
+        return
+    with reader(path) as src:
+        for cwd, sid, value, updated in src.execute(
+                "SELECT key,conversation_id,value,updated_at FROM conversations_v2 ORDER BY updated_at"):
+            doc = json.loads(value)
+            body = []
+            for turn in doc.get("history", []):
+                user = turn.get("user") or {}
+                question = ((user.get("content") or {}).get("Prompt") or {}).get("prompt")
+                reply = turn.get("assistant") or {}
+                answer = (reply.get("Response") or reply.get("ToolUse") or {}).get("content")
+                for who, msg in (("user", question), ("assistant", answer)):
+                    if text(msg):
+                        body.append([who, text(msg)])
+            updated = int(updated)
+            store(db, "kiro", sid, cwd, updated // 1000 if updated > 10**11 else updated,
+                  doc.get("title"), body, "", True, False)
+
+
+def merge_codex_pages(db, redirects):
+    """Retire only misindexed pages, preserving local titles and archive flags."""
+    for legacy, (sid, path) in redirects.items():
+        old = db.execute("SELECT stamp,alias,archived FROM sessions WHERE uid=?",
+                         ("codex:" + legacy,)).fetchone()
+        if not old:
+            continue
+        # Leave unrelated records alone if a filename and metadata disagree.
+        if old["stamp"]:
+            stamp = json.loads(old["stamp"])
+            if stamp[0] != 2 or Path(stamp[1]).name.removesuffix(".zst") != path.name.removesuffix(".zst"):
+                continue
+        updated = db.execute("""UPDATE sessions SET
+            alias=coalesce(nullif(alias,''),?), archived=max(archived,?)
+            WHERE uid=? AND stamp!=''""", (old["alias"], old["archived"], "codex:" + sid))
+        if updated.rowcount:
+            projects.merge_session(db, "codex:" + legacy, "codex:" + sid)
+            db.execute("DELETE FROM sessions WHERE uid=?", ("codex:" + legacy,))
+
+
+def sync(db):
+    warnings = []
+    old = dict(db.execute("SELECT uid,stamp FROM sessions"))
+    # Parse outside the write transaction so startup and searches stay responsive.
+    changes, native_ids = [], []
+    redirects = {}
+    threads, internal = codex_sources(db, warnings)
+    for sid, pages, title in threads:
+        uid = "codex:" + sid
+        try:
+            change = codex_change(sid, pages, title, old.get(uid))
+            if not pages[-1].archived:
+                native_ids.append((uid,))
+            if change:
+                changes.append(change)
+            for page in pages:
+                if page.legacy_id != sid:
+                    redirects[page.legacy_id] = (sid, page.path)
+        except (OSError, ValueError, AttributeError, TypeError, EOFError) as exc:
+            warnings.append("codex " + type(exc).__name__)
+    for agent, sid, path, title, cwd, archived, database in sources(warnings):
+        uid = agent + ":" + sid
+        try:
+            stat = path.stat()
+            stamp = json.dumps([2, str(path), stat.st_mtime_ns, stat.st_size, title, cwd])
+            native = not archived and agent != "agy-desktop" and (not database or database.exists())
+            if native:
+                native_ids.append((uid,))
+            if old.get(uid) == stamp:
+                continue
+            project, label, body = transcript(path, agent)
+            changes.append((agent, sid, cwd or project, int(stat.st_mtime),
+                            title or label, body, stamp, native, archived))
+        except (OSError, ValueError, AttributeError, TypeError, EOFError) as exc:
+            warnings.append(agent + " " + type(exc).__name__)
+    with db:
+        prune_codex_internal(db, internal)
+        db.execute("UPDATE sessions SET native=0 WHERE native=1")
+        db.executemany("UPDATE sessions SET native=1 WHERE uid=?", native_ids)
+        for args in changes:
+            store(db, *args)
+        merge_codex_pages(db, redirects)
+        try:
+            sync_kiro(db)
+        except (sqlite3.Error, ValueError, TypeError, AttributeError):
+            warnings.append("Kiro SQLite")
+    return {"warnings": sorted(set(warnings)), "changed": len(changes)}
+
+
+def listing(db, query="", project_match=None):
+    # A full date (optionally with HH:MM) filters the displayed local time.
+    # A mention of that date in a different session must not match.
+    modified_only = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?: [0-9]{2}:[0-9]{2})?", query)
+    db.create_function("project_match", 2, project_match or (lambda *_: False))
+    rows = db.execute("""SELECT uid,agent,sid,cwd,updated,title,alias,archived,turns,preview,native
+        FROM sessions WHERE :q=''
+        OR instr(strftime('%Y-%m-%d %H:%M',updated,'unixepoch','localtime'),:q)
+        OR (:text AND (project_match(uid,cwd) OR instr(lower(title||' '||alias||' '||cwd||' '||
+            agent||' '||sid||' '||body),lower(:q))))
+        ORDER BY updated DESC,uid""", {"q": query, "text": not modified_only})
+    return [dict(row) for row in rows]
+
+
+def backup(db, path=None):
+    folder = ROOT / "backups"
+    folder.mkdir(exist_ok=True, mode=0o700)
+    path = Path(path) if path else folder / (time.strftime("%Y%m%d-%H%M%S") +
+                                             "-%06d.json.gz" % (time.time_ns() % 1000000))
+    rows = [dict(row) for row in db.execute(
+        "SELECT agent,sid,cwd,updated,title,alias,archived,body FROM sessions")]
+    for row in rows:
+        row["body"] = json.loads(row["body"])
+    with gzip.open(path, "xt", encoding="utf8") as out:
+        json.dump({"format": FORMAT, "sessions": rows, **projects.snapshot(db, ROOT)},
+                  out, ensure_ascii=False)
+    return {"path": str(path), "count": len(rows)}
+
+
+def restore(db, path):
+    with gzip.open(path, "rt", encoding="utf8") as src:
+        data = json.load(src)
+    if data["format"] != FORMAT or not isinstance(data["sessions"], list):
+        raise ValueError("Unknown backup format")
+    # Older backups can contain multiple rows for the same Codex thread.
+    # Reconstruct only when the source still exists; otherwise keep the text.
+    saved = {r["sid"] for r in data["sessions"] if r["agent"] == "codex"}
+    redirects, rebuilt = {}, []
+    threads, internal = codex_sources(db, [])
+    for sid, pages, title in threads:
+        legacy = {page.legacy_id: (sid, page.path) for page in pages
+                  if page.legacy_id in saved and page.legacy_id != sid}
+        if legacy:
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, EOFError):
+                change = codex_change(sid, pages, title)
+                if change:
+                    rebuilt.append(change)
+                    redirects.update(legacy)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        prune_codex_internal(db, internal)
+        previous = backup(db)
+        restored = 0
+        for row in data["sessions"]:
+            agent, sid, body = row["agent"], row["sid"], row["body"]
+            if not (agent in AGENTS and ID.fullmatch(sid) and body
+                    and isinstance(row["updated"], int) and row["archived"] in (0, 1)
+                    and all(isinstance(row[k], str) for k in ("alias", "title", "cwd"))
+                    and all(role in ("user", "assistant") and isinstance(msg, str)
+                            for role, msg in body)):
+                raise ValueError("Invalid session in backup")
+            if agent == "codex" and sid in internal:
+                continue
+            restored += 1
+            uid = agent + ":" + sid
+            current = db.execute("SELECT updated,native FROM sessions WHERE uid=?", (uid,)).fetchone()
+            if not current or (not current["native"] and current["updated"] < row["updated"]):
+                store(db, agent, sid, row["cwd"], row["updated"], row["title"],
+                      body, "", False, row["archived"])
+            db.execute("UPDATE sessions SET alias=?,archived=? WHERE uid=?",
+                       (row["alias"], row["archived"], uid))
+        for args in rebuilt:
+            store(db, *args)
+        projects.restore(db, ROOT, data, check_uid, internal)
+        merge_codex_pages(db, redirects)
+    return {"count": restored, "previous": previous["path"]}
+
+
+def check_uid(uid):
+    agent, _, sid = uid.partition(":")
+    if agent not in AGENTS or not ID.fullmatch(sid):
+        raise ValueError("Invalid session ID")
+
+
+def archive_many(db, value, uids):
+    """Set one archive state for all selected sessions, or leave all unchanged."""
+    if type(value) is not int or value not in (0, 1):
+        raise ValueError("Expected integer archive state 0 or 1")
+    if not isinstance(uids, list) or not uids or not all(isinstance(uid, str) for uid in uids):
+        raise ValueError("Expected a nonempty list of session IDs")
+    unique = dict.fromkeys(uids)
+    for uid in unique:
+        check_uid(uid)
+    with db:
+        updated = db.executemany("UPDATE sessions SET archived=? WHERE uid=?",
+                                 ((value, uid) for uid in unique))
+        if updated.rowcount != len(unique):
+            raise ValueError("Unknown session. Refresh History and retry")
+    return len(unique)
+
+
+def run(db, op, args):
+    if op == "dashboard":
+        return projects.dashboard(db, ROOT, listing, *args)
+    if op == "projects":
+        return projects.catalog(db, ROOT)
+    if op in ("project-assign", "project-inherit"):
+        uid, pid = args
+        check_uid(uid)
+        return projects.assign(db, uid, pid, op == "project-inherit")
+    if op.startswith(("project-", "workspace-")):
+        return projects.edit(db, ROOT, op, *args)
+    if op in ("owner", "codex-writer"):
+        from harqin_sessions import owner
+        return owner("codex", *args) if op == "codex-writer" else owner(*args)
+    if op == "fork":
+        from harqin_sessions import acp_fork
+        return acp_fork(*args)
+    if op == "sync":
+        return sync(db)
+    if op == "sync-home":
+        from harqin_sessions import owner
+        result = sync(db)
+        # Ownership is a snapshot for display only. Never persist a PID in history.
+        result["owners"] = [
+            [uid, pid] for uid, agent, sid in db.execute(
+                "SELECT uid,agent,sid FROM sessions WHERE native=1 OR agent='agy-desktop'")
+            if (pid := owner(agent, sid))]
+        return result
+    if op == "list":
+        return listing(db, *args)
+    if op == "question-options":
+        return question_options(db, *args)
+    if op == "archive-many":
+        return archive_many(db, *args)
+    if op == "get":
+        row = db.execute("SELECT body FROM sessions WHERE uid=?", args).fetchone()
+        if not row:
+            raise ValueError("Unknown session")
+        return json.loads(row[0])
+    if op == "migrate":
+        from harqin_migrate import prepare
+        uid, agent, cwd, binary = args
+        return prepare(agent, binary, cwd, run(db, "get", [uid]), ROOT)
+    if op in ("alias", "archived"):
+        with db:
+            if not db.execute("UPDATE sessions SET " + op + "=? WHERE uid=?", args).rowcount:
+                raise ValueError("Unknown session")
+        return True
+    if op == "backup":
+        result = sync(db)
+        with db:
+            db.execute("BEGIN")
+            return dict(backup(db, *args), warnings=result["warnings"])
+    if op == "restore":
+        return restore(db, *args)
+    raise ValueError("Unknown action")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        with contextlib.closing(connect()) as db:
+            args = json.load(sys.stdin) if sys.argv[2:] == ["--stdin"] else sys.argv[2:]
+            result = run(db, sys.argv[1], args)
+        print(json.dumps(result, ensure_ascii=False))
+    except Exception as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        sys.exit(1)

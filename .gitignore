@@ -1,0 +1,15 @@
+*.elc
+*.eln
+*~
+.#*
+\#*#
+__pycache__/
+*.py[cod]
+.venv/
+.cache/
+.ert/
+*.sqlite3*
+*.log
+*.jsonl
+backups/
+workspaces/
