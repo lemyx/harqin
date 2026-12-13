@@ -10,13 +10,17 @@
 
 ## 2. 领取和报告进度
 
-维护者指定要处理的 Issue、开发分支和允许发布的范围。可以在浏览器完成 GitHub 操作，或使用已登录的 GitHub CLI。下面以 Issue 42 为例。
+维护者指定要处理的 Issue、开发分支和允许发布的范围。在原 Issue 下单独回复 `/review` 讨论需求、`/implement` 本地实现、`/pr` 发布，然后提醒本机 Agent 读取新评论。每次只发一条，等回复后再继续。见 [完整命令和领取流程](docs/slash-commands.md)。
+
+下面以 Issue 42 为例。先预览并核对任务，确认没有关联分支或 PR 后再创建 worktree。
 
 ```sh
-gh issue view 42 --repo lemyx/harqin --comments
+python3 scripts/harqin_commands.py 42
+git worktree list
 git status --short --branch
 git fetch origin
-git switch -c fix/42-history-scroll origin/main
+git worktree add --no-track -b fix/42-history-scroll ../harqin-issue-42 origin/main
+cd ../harqin-issue-42
 ```
 
 - 如果本地已有未提交的工作，先隔离这项任务，保留现有更改。先查找关联分支和 PR，已有任务继续沿用原分支。
@@ -42,19 +46,16 @@ GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1960x1320x24" make test-gui
 
 ## 4. 推送并回报
 
-只暂存本次变更。检查差异中没有真实历史、访问凭据、编译产物或个人配置。在本机测试通过且已获授权后，推送任务分支并创建关联 PR。
+只暂存本次变更。检查差异中没有真实历史、访问凭据、编译产物或个人配置。本机测试通过后提交并报告版本。收到发布授权后再核对分支、测试过的提交和远端状态。
 
 ```sh
 git diff --check
 git diff --cached --check
 git diff --cached
 git commit -m "Fix history scrolling after jumping to the oldest session"
-git push -u origin HEAD
-gh pr create --repo lemyx/harqin --base main --title "Fix history scrolling" --body-file /path/to/reviewed-pr.md
-gh issue comment 42 --repo lemyx/harqin --body-file /path/to/reviewed-update.md
 ```
 
-PR 中注明 `Closes #42`、验收结果、测试和剩余限制。将实际 PR 链接和提交哈希写回原 Issue。维护者审核合并后确认远端状态。按维护者安排更新本机使用的开发副本。
+确认可以发布后，用 `git push -u origin HEAD` 推送任务分支。用 `harqin-agent[bot]` 创建或更新关联草稿 PR 并回报，避免使用个人账号代发。PR 中注明 `Closes #42`、验收结果、测试和剩余限制。除 `/pr --draft` 外，等待本轮 CI 全部通过后自动标记 Ready for review。保留的草稿可用 `/ready` 提交审核。将实际 PR 链接、提交哈希和 CI 结果写回原 Issue。维护者审核合并后确认远端状态。按维护者安排更新本机使用的开发副本。
 
 ## 5. 以后启用监听时
 
