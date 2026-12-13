@@ -1,0 +1,198 @@
+;;; harqin-core.el --- Shared options, paths and session records -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+;; Part of Harqin, a local coding agent dashboard for Emacs.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'json)
+(require 'seq)
+(require 'subr-x)
+(require 'button)
+(require 'transient)
+(require 'herdrel)
+
+(declare-function harqin--question-replies "harqin-transcript" (text))
+
+(defgroup harqin nil
+  "A local session library for coding agents."
+  :group 'tools
+  :prefix "harqin-")
+
+(defcustom harqin-open-at-startup nil
+  "Open Harqin on a clean interactive Emacs startup."
+  :type 'boolean)
+
+(defcustom harqin-default-tab 'history
+  "Initial tab when opening Harqin."
+  :type '(choice (const history) (const active)))
+
+(defcustom harqin-enable-meow nil
+  "Integrate Meow with attached terminals while Harqin is enabled.
+Enable Meow globally in your configuration.  Toggle Harqin to apply changes."
+  :type 'boolean)
+
+(defcustom harqin-enable-icons t
+  "Use bundled SVG logos and status icons when the display supports them."
+  :type 'boolean)
+
+(defcustom harqin-enable-jump t
+  "Offer Avy navigation for visible projects and sessions in History."
+  :type 'boolean)
+
+(defcustom harqin-transcript-renderer 'auto
+  "Transcript display.  Missing Markdown dependencies fall back to plain text."
+  :type '(choice (const auto) (const markdown-ts) (const plain)))
+
+(defcustom harqin-enable-table-alignment t
+  "Align mixed-font tables in Harqin transcripts on graphical displays.
+Disable if another package already handles pixel alignment."
+  :type 'boolean)
+
+(defcustom harqin-agents '(agy codex kiro claude)
+  "Agents to offer in the start and continue menus, in display order.
+This does not hide existing sessions from the local history."
+  :type '(repeat (choice (const codex) (const kiro) (const agy) (const claude))))
+
+(defcustom harqin-python-command "python3"
+  "Executable used to run the local history backend."
+  :type 'string)
+
+(defconst harqin--package-directory
+  (file-name-directory (or (locate-library "harqin-core") load-file-name))
+  "Installed package directory, including scripts and icons.")
+
+(defconst harqin--script (expand-file-name "scripts/harqin_history.py" harqin--package-directory))
+
+(defconst harqin--buffer "*Harqin Home*")
+(defvar-local harqin--rows nil)
+(defvar-local harqin--marks nil "Session IDs marked for batch operations in History.")
+(defvar-local harqin--project nil)
+(defvar-local harqin--project-ids nil)
+(defvar-local harqin--catalog nil "Logical projects, independent of the current search.")
+(defvar-local harqin--assignments nil "Persistent session-to-project overrides.")
+(defvar-local harqin--filtered nil "Project IDs for indexed sessions excluded by text search.")
+(defvar-local harqin--project-focus nil
+  "While browsing the sidebar, a list containing the original project.")
+(defvar-local harqin--project-positions nil
+  "Last selected session ID per project in this Home buffer.")
+(defconst harqin--active-buffer "*Harqin Active*")
+(defvar-local harqin--active-home nil)
+(defvar-local harqin--owners nil)
+(defvar-local harqin--live nil)
+(defvar-local harqin--rescan nil)
+(defvar-local harqin--total 0)
+(defvar-local harqin--query "")
+(defvar-local harqin--process nil)
+(defvar-local harqin--status nil)
+(defvar-local harqin--width nil)
+(defvar-local harqin--header-stops nil
+  "Positions above the first session, from column headings to buffer start.")
+(defvar-local harqin--highlight nil)
+(defvar-local harqin--highlight-icons nil)
+
+(defun harqin--call (op &rest args)
+  "Read OP's JSON result.  Keep user-supplied text off the process command line."
+  (let ((default-directory harqin--package-directory)
+        (coding-system-for-read 'utf-8-unix)
+        (coding-system-for-write 'utf-8-unix))
+    (with-temp-buffer
+      (insert (json-serialize (vconcat args)))
+      (unless (zerop (call-process-region (point-min) (point-max) harqin-python-command t t nil
+                                         "-B" harqin--script op "--stdin"))
+        (user-error "Harqin history · %s" (string-trim (buffer-string))))
+      (goto-char (point-min))
+      (json-parse-buffer :object-type 'plist :array-type 'list :null-object nil))))
+
+(defun harqin--summary (row field)
+  "Avoid displaying raw Codex envelopes in a generated title or preview."
+  (let ((text (plist-get row field)))
+    (if (and (equal (plist-get row :agent) "codex") (stringp text)
+             (string-prefix-p "<send_user_message_question_reply>" text)
+             (string-search "questionItemId" text))
+        ;; The index may have truncated this field in the middle of its JSON.
+        (if-let* ((items (harqin--question-replies text)))
+            (string-join (split-string (gethash (if (eq field :title) "question" "answer")
+                                               (aref items 0))) " ")
+          "Codex 问答")
+      text)))
+
+(defun harqin--title (row)
+  (if (string-empty-p (plist-get row :alias)) (harqin--summary row :title)
+    (plist-get row :alias)))
+
+(defun harqin--agent (row)
+  (pcase (plist-get row :agent)
+    ("codex" "Codex") ("claude" "Claude Code") ("kiro" "Kiro")
+    ("agy" "Antigravity") ("agy-desktop" "Antigravity Desktop")
+    (name (or name "Agent"))))
+
+(defun harqin--home-buffer ()
+  "Return the History buffer associated with this dashboard view."
+  (cond ((derived-mode-p 'harqin-home-mode) (current-buffer))
+        ((buffer-live-p harqin--active-home) harqin--active-home)))
+
+(defun harqin--project-by-id (id)
+  (seq-find (lambda (project) (equal id (plist-get project :id))) harqin--catalog))
+
+(defun harqin--project-name (id)
+  (if id (or (plist-get (harqin--project-by-id id) :name) "Inbox")
+    "All sessions"))
+
+(defun harqin--row-project (row)
+  (or (plist-get row :project) "inbox"))
+
+(defun harqin--project-info (id)
+  "Describe ID without replacing the original session directory."
+  (let ((project (harqin--project-by-id id)))
+    (string-join
+     (delq nil (list (harqin--project-name id)
+                     (when (eq (plist-get project :archived) 1) "Archived")
+                     (plist-get project :default)))
+     "  ")))
+
+(defun harqin--clean (str width)
+  "Fit STR in WIDTH columns, accounting for rescaled CJK fonts."
+  (let ((text (replace-regexp-in-string "[[:cntrl:]]" " " str))
+        (cols (max 1 width)))
+    (if (and (display-graphic-p) (fboundp 'truncate-string-pixelwise))
+        (truncate-string-pixelwise text (* cols (frame-char-width)) (current-buffer) "…")
+      (truncate-string-to-width text cols nil nil "…"))))
+
+(defun harqin--at-point (&optional quiet)
+  ;; A project and an unrelated session can occupy the same display line.
+  (or (and (not harqin--project-focus)
+           (get-text-property (line-beginning-position) 'hh-row))
+      (unless quiet (user-error "Select a session first"))))
+
+(defun harqin--cli-name (rec)
+  "Recognize local CLI launches before their first Core status report."
+  (let ((name (herdrel-agents--agent-name rec t)))
+    (seq-some
+     (lambda (program)
+       (when (stringp program)
+         (pcase (downcase (file-name-nondirectory program))
+           ("codex" "codex") ((or "agy" "antigravity") "agy")
+           ((or "claude" "claude-code" "claude code") "claude")
+           ((or "kiro" "kiro-cli") "kiro"))))
+     (list name (car (append (plist-get rec :argv) nil))))))
+
+(defun harqin--live-agent (rec)
+  (or (harqin--cli-name rec)
+      (and (herdrel-agents--agent-p rec) (herdrel-agents--agent-name rec))))
+
+(defun harqin--live-records ()
+  (when (and (featurep 'herdrel-ui) (herdrel-connected-p))
+    (seq-filter #'harqin--live-agent (herdrel-state-terminals-list herdrel--state t))))
+
+(defconst harqin--launchers
+  '(("codex" "Codex" ("codex") ("resume"))
+    ("agy" "Antigravity" ("agy") ("--conversation"))
+    ("kiro" "Kiro" ("kiro-cli" "chat") ("--resume-id"))
+    ("claude" "Claude Code" ("claude") ("--resume"))))
+
+(provide 'harqin-core)
+;;; harqin-core.el ends here
