@@ -153,6 +153,7 @@ ACTION overrides the start commands.  METHOD maps agent IDs to hints."
 (defun harqin--active-record ()
   "Return the terminal at point in the dashboard's Active buffer."
   (when-let* (((buffer-live-p harqin--active-home))
+              ((not harqin--project-focus))
               (addr (get-text-property (line-beginning-position) 'herdrel-address))
               (herdrel--state))
     (herdrel-state-terminal herdrel--state addr)))

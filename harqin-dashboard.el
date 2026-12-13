@@ -81,11 +81,13 @@
   (interactive "p")
   (harqin--project-step (- count)))
 
+(declare-function harqin-active-filter-group "harqin-active-view" ())
+
 (defun harqin--focus-projects ()
   "Focus the project list, or use the project picker in narrow windows."
   (interactive)
   (if (< (or harqin--width 0) 96)
-      (call-interactively #'harqin--filter)
+      (call-interactively (if harqin--active-home #'harqin-active-filter-group #'harqin--filter))
     (unless harqin--project-focus
       (harqin--remember-session)
       (setq harqin--project-focus (list harqin--project))
@@ -108,7 +110,8 @@ Moving down from the header always enters the session list directly."
   (let ((destination (point))
         (step (if (< count 0) -1 1)))
     (while (and (/= count 0) (zerop (forward-line step)))
-      (when-let* ((offset (get-text-property (point) 'hh-offset)))
+      (when-let* ((offset (or (get-text-property (point) 'hh-offset)
+                            (get-text-property (point) 'hh-section-offset))))
         (setq destination (+ (point) offset)
               count (- count step))))
     (goto-char destination)
@@ -252,7 +255,7 @@ Moving down from the header always enters the session list directly."
               ((<= (string-width hint) 12)))
     hint))
 
-(defun harqin--sidebar (entry)
+(defun harqin--sidebar (entry &optional label)
   (pcase entry
     ('heading
      (insert (propertize "PROJECTS" 'face 'bold))
@@ -266,10 +269,10 @@ Moving down from the header always enters the session list directly."
             (count-col (- 26 (length count)))
             (selected (equal id harqin--project)))
        (harqin--button (concat (if selected "▸ " "  ")
-                             (harqin--clean (harqin--project-name id) (min 18 (- count-col 5))))
+                             (harqin--clean (or label (harqin--project-name id)) (min 18 (- count-col 5))))
                      (lambda () (harqin--set-project id))
                      (if selected '(bold font-lock-keyword-face) 'default)
-                     (harqin--project-info id))
+                     (or label (harqin--project-info id)))
        (harqin--place count-col)
        (insert (propertize count 'face 'shadow))))))
 
@@ -671,7 +674,34 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
           (when (gethash uid harqin--marks) (puthash uid t keep))))
       (setq harqin--marks keep))))
 
+(defun harqin--insert-rail (start entry wide left &optional label)
+  "Insert ENTRY beside a table row at START and return whether it has focus."
+  (when entry
+    (when (consp entry)
+      (put-text-property start (1+ start) 'hh-project-offset (- (point) start)))
+    (harqin--sidebar entry label)
+    (put-text-property start (1+ start) 'hh-project-end (- (point) start)))
+  (when wide (harqin--divider left))
+  (and (consp entry) harqin--project-focus (equal (car entry) harqin--project)))
+
+(defvar-local harqin--mark-image nil)
+
+(defun harqin--row-anchor (start row wide)
+  "Add jump and mark properties at the first cell of ROW after START."
+  (when (gethash (plist-get row :uid) harqin--marks)
+    (unless harqin--mark-image (setq harqin--mark-image (harqin--mark-icon wide)))
+    (put-text-property (- (point) (if wide 1 2)) (point) 'display harqin--mark-image))
+  (put-text-property start (1+ start) 'hh-offset (- (point) start)))
+
+(declare-function harqin--active-render "harqin-active-view" (&optional reset preferred))
+
 (defun harqin--render (&optional reset preferred)
+  "Redraw the current dashboard, optionally selecting PREFERRED."
+  (if harqin--active-home
+      (harqin--active-render reset preferred)
+    (harqin--render-history reset preferred)))
+
+(defun harqin--render-history (&optional reset preferred)
   "Draw one buffer.  The project rail never takes over an editing window."
   (let* ((inhibit-read-only t)
          (previous (unless reset (harqin--at-point t)))
@@ -706,13 +736,13 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
                    (seq-filter (lambda (r) (equal harqin--project (harqin--row-project r))) rows)
                  rows))
          (count (length rows))
-         tabs first target last project-point mark-icon)
+         tabs first target last project-point)
     (setq harqin--total total
           harqin--project-ids ids)
     (unless active (setq harqin--project nil))
     (unless wide (setq harqin--project-focus nil))
     (harqin--prune-marks rows)
-    (setq harqin--width width)
+    (setq harqin--width width harqin--mark-image nil)
     (let* ((marked (and (not harqin--project-focus) (> (hash-table-count harqin--marks) 0)))
            (hints
             (cond
@@ -770,22 +800,13 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
     (while (or rows rail (not first))
       (let ((start (point)) (entry (pop rail)) (row (pop rows)))
         (insert "  ")
-        (when entry
-          (when (consp entry)
-            (put-text-property start (1+ start) 'hh-project-offset (- (point) start))
-            (when (and harqin--project-focus (equal (car entry) harqin--project))
-              (setq project-point (point))))
-          (harqin--sidebar entry)
-          (put-text-property start (1+ start) 'hh-project-end (- (point) start)))
-        (when wide (harqin--divider left))
+        (when (harqin--insert-rail start entry wide left)
+          (setq project-point (+ start 2)))
         (unless first (setq first (point)))
         (cond
          (row
           (setq last (point))
-          (when (gethash (plist-get row :uid) harqin--marks)
-            (unless mark-icon (setq mark-icon (harqin--mark-icon wide)))
-            (put-text-property (- last (if wide 1 2)) last 'display mark-icon))
-          (put-text-property start (1+ start) 'hh-offset (- last start))
+          (harqin--row-anchor start row wide)
           (when (or (equal (plist-get row :uid) selected)
                     (and pending (equal (plist-get (plist-get row :live) :address) pending)))
             (setq target (point)))
@@ -890,6 +911,10 @@ With marks, a archives them and C-u a unarchives them.
 Sessions hidden by a new project or search filter lose their marks.
 Press h to preview projects with j/k.  Use l or RET to accept,
 or Escape or C-g to cancel."
+  (harqin--setup-table))
+
+(defun harqin--setup-table ()
+  "Install shared dashboard navigation, selection and resize handling."
   ;; Override Meow motion keys only while the project sidebar has focus.
   (setq-local emulation-mode-map-alists
               (cons 'harqin--project-navigation-alist emulation-mode-map-alists))
