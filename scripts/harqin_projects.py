@@ -103,12 +103,16 @@ def dashboard(db, root, listing, query=""):
                 row["fork_parent"], _, row["fork_title"] = forks[row["uid"]]
         # An indexed thread excluded by a search must not reappear under a
         # live terminal ID. Active also needs its actual project while filtered.
-        filtered = []
+        filtered, filtered_titles = [], []
         if query:
             visible = {row["uid"] for row in rows}
-            filtered = [[uid, resolve(uid, cwd)[0]] for uid, cwd in
-                        db.execute("SELECT uid,cwd FROM sessions") if uid not in visible]
+            # Active and managed buffer names must not depend on the History search.
+            for uid, cwd, alias, title in db.execute("SELECT uid,cwd,alias,title FROM sessions"):
+                if uid not in visible:
+                    filtered.append([uid, resolve(uid, cwd)[0]])
+                    filtered_titles.append([uid, alias, title])
         return dict(projects=projects, rows=rows, filtered=filtered,
+                    filtered_titles=filtered_titles,
                     assignments=[[uid, pid] for uid, (pid, _) in explicit.items()])
 
 

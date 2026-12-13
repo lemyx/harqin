@@ -87,6 +87,7 @@ trusted, isolated environments.  Reconnecting never changes permissions."
 (defvar-local harqin--catalog nil "Logical projects, independent of the current search.")
 (defvar-local harqin--assignments nil "Persistent session-to-project overrides.")
 (defvar-local harqin--filtered nil "Project IDs for indexed sessions excluded by text search.")
+(defvar-local harqin--filtered-titles nil "Hidden History names as (UID ALIAS TITLE) triples.")
 (defvar-local harqin--project-focus nil
   "While browsing the sidebar, a list containing the original project.")
 (defvar-local harqin--project-positions nil
