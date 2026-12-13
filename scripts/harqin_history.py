@@ -37,6 +37,9 @@ def connect():
     # Old backups lack source metadata. Remember only the excluded IDs so
     # restoring one cannot revive a child whose rollout has since disappeared.
     db.execute("CREATE TABLE IF NOT EXISTS codex_internal (sid TEXT PRIMARY KEY)")
+    db.execute("""CREATE TABLE IF NOT EXISTS codex_forks (
+        uid TEXT PRIMARY KEY REFERENCES sessions(uid) ON DELETE CASCADE,
+        parent TEXT NOT NULL)""")
     projects.setup(db)
     return db
 
@@ -150,6 +153,7 @@ class CodexPage(NamedTuple):
     start: Optional[int]
     legacy_id: str
     archived: bool
+    fork_parent: Optional[str]
 
 
 def codex_is_internal(thread_source, source):
@@ -225,7 +229,11 @@ def codex_sources(db, warnings):
                 pages = groups.setdefault(sid, {})
                 if key not in pages or path == current.get(sid) or (
                         path.suffix != ".zst" and pages[key].path != current.get(sid)):
-                    pages[key] = CodexPage(path, start, match[2] or match[1], folder == "archived_sessions")
+                    parent = meta.get("forked_from_id")
+                    if not isinstance(parent, str) or not ID.fullmatch(parent) or parent == sid:
+                        parent = None
+                    pages[key] = CodexPage(path, start, match[2] or match[1],
+                                           folder == "archived_sessions", parent)
             except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError) as exc:
                 warnings.append("codex " + type(exc).__name__)
     threads = []
@@ -457,6 +465,23 @@ def merge_codex_pages(db, redirects):
             db.execute("DELETE FROM sessions WHERE uid=?", ("codex:" + legacy,))
 
 
+def sync_codex_forks(db, threads, internal):
+    """Refresh native ancestry even when cached transcripts have not changed."""
+    indexed = {sid for sid, in db.execute("SELECT sid FROM sessions WHERE agent='codex'")}
+    for sid, pages, _ in threads:
+        if sid not in indexed:
+            continue
+        # history_base also describes continuations and is not evidence of a fork.
+        parents = {p.fork_parent for p in pages if p.fork_parent}
+        uid = "codex:" + sid
+        if len(parents) == 1 and not parents.intersection(internal):
+            db.execute("""INSERT INTO codex_forks VALUES (?,?)
+                          ON CONFLICT(uid) DO UPDATE SET parent=excluded.parent
+                          WHERE parent!=excluded.parent""", (uid, "codex:" + parents.pop()))
+        else:
+            db.execute("DELETE FROM codex_forks WHERE uid=?", (uid,))
+
+
 def sync(db):
     warnings = []
     old = dict(db.execute("SELECT uid,stamp FROM sessions"))
@@ -504,6 +529,7 @@ def sync(db):
                 continue
             store(db, *args)
         merge_codex_pages(db, redirects)
+        sync_codex_forks(db, threads, internal)
         try:
             sync_kiro(db)
         except (sqlite3.Error, ValueError, TypeError, AttributeError):
@@ -531,7 +557,8 @@ def backup(db, path=None):
     path = Path(path) if path else folder / (time.strftime("%Y%m%d-%H%M%S") +
                                              "-%06d.json.gz" % (time.time_ns() % 1000000))
     rows = [dict(row) for row in db.execute(
-        "SELECT agent,sid,cwd,updated,title,alias,archived,body FROM sessions")]
+        "SELECT agent,sid,cwd,updated,title,alias,archived,body,parent AS fork_parent "
+        "FROM sessions LEFT JOIN codex_forks USING(uid)")]
     for row in rows:
         row["body"] = json.loads(row["body"])
     with gzip.open(path, "xt", encoding="utf8") as out:
@@ -580,12 +607,18 @@ def restore(db, path):
             if not current or (not current["native"] and current["updated"] < row["updated"]):
                 store(db, agent, sid, row["cwd"], row["updated"], row["title"],
                       body, "", False, row["archived"])
+            if not current and agent == "codex" and row.get("fork_parent"):
+                parent = row["fork_parent"]
+                check_uid(parent)
+                if parent.startswith("codex:") and parent != uid and parent[6:] not in internal:
+                    db.execute("INSERT INTO codex_forks VALUES (?,?)", (uid, parent))
             db.execute("UPDATE sessions SET alias=?,archived=? WHERE uid=?",
                        (row["alias"], row["archived"], uid))
         for args in rebuilt:
             store(db, *args)
         projects.restore(db, ROOT, data, check_uid, internal)
         merge_codex_pages(db, redirects)
+        sync_codex_forks(db, threads, internal)
     return {"count": restored, "previous": previous["path"]}
 
 

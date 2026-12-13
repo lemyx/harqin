@@ -53,9 +53,12 @@ def dashboard(db, root, listing, query=""):
         explicit = {uid: (pid, source) for uid, pid, source in assignments(db)}
         roots = {path: p["id"] for p in projects for path in [*p["workspaces"], p["scratch"]]}
 
-        def resolve(uid, cwd):
-            if uid in explicit:
-                return explicit[uid]
+        # Resolve against all parents, including those excluded by search.
+        forks = {uid: (parent, cwd, title) for uid, parent, cwd, title in db.execute(
+            """SELECT f.uid,f.parent,s.cwd,coalesce(nullif(s.alias,''),s.title)
+               FROM codex_forks f LEFT JOIN sessions s ON s.uid=f.parent""")}
+
+        def workspace(cwd):
             if cwd and os.path.isabs(cwd):
                 # Compare whole ancestors. /work/demo must not absorb /work/demo-2.
                 path = os.path.normpath(cwd)
@@ -68,10 +71,36 @@ def dashboard(db, root, listing, query=""):
                     path = parent
             return "inbox", "inbox"
 
+        def resolve(uid, cwd):
+            # Follow native forks dynamically. Direct assignments, including an
+            # explicit Inbox selection or a launch label, always take priority.
+            if uid in explicit:
+                return explicit[uid]
+            if uid not in forks:
+                return workspace(cwd)
+            seen = {uid}
+            fallback = workspace(cwd)
+            while uid in forks:
+                parent, parent_cwd, title = forks[uid]
+                if parent in seen:
+                    return workspace(cwd)
+                if title is None:
+                    break
+                if parent in explicit:
+                    return explicit[parent][0], "fork"
+                project, source = workspace(parent_cwd)
+                if source == "workspace":
+                    fallback = project, "fork"
+                seen.add(parent)
+                uid = parent
+            return fallback
+
         needle = query.casefold()
         rows = listing(db, query, lambda uid, cwd: needle in names[resolve(uid, cwd)[0]].casefold())
         for row in rows:
             row["project"], row["project_source"] = resolve(row["uid"], row["cwd"])
+            if row["uid"] in forks:
+                row["fork_parent"], _, row["fork_title"] = forks[row["uid"]]
         # An indexed thread excluded by a search must not reappear under a
         # live terminal ID. Active also needs its actual project while filtered.
         filtered = []

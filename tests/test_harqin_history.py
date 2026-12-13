@@ -701,6 +701,7 @@ with sqlite3.connect(root / 'state_5.sqlite') as db:
         self.call("project-assign", old, topic)
         self.assertFalse(self.call("sync")["warnings"])
         self.assertEqual(self.call("dashboard")["assignments"], [[uid, topic]])
+        self.assertNotIn("fork_parent", self.call("dashboard")["rows"][0])
         row, = self.call("list")
         self.assertEqual((row["uid"], row["sid"], row["native"]), (uid, SID, 1))
         self.assertEqual((row["alias"], row["archived"]), ("保留标题", 1))
@@ -765,6 +766,68 @@ with sqlite3.connect(root / 'state_5.sqlite') as db:
         self.assertEqual({r["sid"] for r in self.call("list")}, {SID, child})
         self.assertEqual(self.call("list", "独立分支")[0]["sid"], child)
         self.assertEqual(self.call("get", "codex:" + SID)[-1][1], "验证结束")
+
+    def test_codex_fork_project(self):
+        child = "dddddddd-1234-1234-1234-123456789abc"
+        grandchild = "eeeeeeee-1234-1234-1234-123456789abc"
+        parent = "codex:" + SID
+        uid = "codex:" + child
+        topic = self.call("project-create", "Topic")["id"]
+        self.call("sync")
+        self.call("project-assign", parent, topic)
+        self.call("alias", "Parent title", parent)
+        for sid, origin in [(child, SID), (grandchild, child)]:
+            self.write(self.codex.with_name(f"rollout-{sid}.jsonl"), [
+                {"type": "session_meta", "payload": {"id": sid, "forked_from_id": origin}},
+                {"type": "event_msg", "payload": {"type": "user_message", "message": "branch"}}])
+        self.call("sync")
+
+        def rows(query=""):
+            return {r["sid"]: r for r in self.call("dashboard", query)["rows"]}
+
+        result = rows("Topic")
+        self.assertEqual(set(result), {SID, child, grandchild})
+        self.assertEqual(result[child]["fork_parent"], parent)
+        self.assertEqual(result[child]["fork_title"], "Parent title")
+        self.assertEqual(result[child]["project_source"], "fork")
+        self.assertEqual(result[grandchild]["project"], topic)
+        self.assertEqual(rows("branch")[child]["fork_title"], "Parent title")
+        self.call("project-assign", uid, "inbox")
+        self.assertEqual(rows()[child]["project"], "inbox")
+        self.call("project-assign", uid, "auto")
+        self.assertEqual(rows()[child]["project"], topic)
+        other = self.call("project-create", "Other")["id"]
+        self.call("project-assign", parent, other)
+        self.assertEqual(rows()[grandchild]["project"], other)
+        self.call("project-assign", uid, topic)
+        self.call("sync")
+        self.assertEqual(rows()[child]["project"], topic)
+        self.assertEqual(rows()[grandchild]["project"], topic)
+
+        # Clearing the relation cache emulates an upgrade with unchanged stamps.
+        database = self.root / ".local/share/herdrel-home/history.sqlite3"
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("DELETE FROM codex_forks")
+        self.assertEqual(self.call("sync")["changed"], 0)
+        self.assertEqual(rows()[child]["fork_parent"], parent)
+
+    def test_fork_backup_and_missing_parent(self):
+        child = "dddddddd-1234-1234-1234-123456789abc"
+        parent = "codex:" + SID
+        fork = self.write(self.codex.with_name(f"rollout-{child}.jsonl"), [
+            {"type": "session_meta", "payload": {"id": child, "forked_from_id": SID}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": "fork text"}}])
+        self.codex.unlink()
+        self.call("sync")
+        row, = self.call("dashboard")["rows"]
+        self.assertEqual((row["fork_parent"], row["fork_title"], row["project"]),
+                         (parent, None, "inbox"))
+        backup = self.call("backup")["path"]
+        fork.unlink()
+        (self.root / ".local/share/herdrel-home/history.sqlite3").unlink()
+        self.call("restore", backup)
+        row, = self.call("dashboard")["rows"]
+        self.assertEqual(row["fork_parent"], parent)
 
     def test_codex_internal_threads_and_old_index(self):
         child = "aaaaaaaa-1234-1234-1234-123456789abc"
