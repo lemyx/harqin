@@ -571,6 +571,26 @@
         (harqin--render)
         (should (equal (hash-table-keys harqin--marks) '("codex:demo")))))))
 
+(ert-deftest harqin-test-locked-status ()
+  "A writer outside a matched live terminal gets a lock, including in archives."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (harqin-home-mode)
+      (setq harqin--owners '(("codex:demo" 345))
+            harqin--rows (list (append '(:archived 1) harqin-test-row)))
+      (harqin--render t)
+      (let* ((icons (harqin--status-icons))
+             (pair (concat (plist-get icons :archived) (plist-get icons :locked))))
+        (should (search-forward pair (line-end-position) t))
+        (should (equal (get-text-property (1- (point)) 'help-echo)
+                       "Archived · Locked · PID 345"))
+        (should (equal (harqin--status-text harqin-test-row) "Locked · PID 345"))
+        (should (equal (harqin--status-text (append '(:live (:address "t2")) harqin-test-row))
+                       "Running · t2"))
+        (setq harqin--owners nil)
+        (should (equal (harqin--status-text harqin-test-row) "History"))))))
+
 (ert-deftest harqin-test-delete-sessions ()
   "Confirm the exact selection and retain busy or failed marks."
   (save-window-excursion
@@ -1881,14 +1901,14 @@
         (forward-line 1)))))
 
 (ert-deftest harqin-test-status-outline-icons ()
-  "Use three distinct, equally sized images and distinct terminal glyphs."
+  "Use four distinct, equally sized images and distinct terminal glyphs."
   (let* ((icons (harqin--status-icons))
-         (marks (mapcar (lambda (kind) (plist-get icons kind)) '(:history :archived :running)))
+         (marks (mapcar (lambda (kind) (plist-get icons kind)) '(:history :archived :running :locked)))
          (images (mapcar (lambda (mark) (get-text-property 0 'display mark)) marks)))
-    (should (= 3 (length (delete-dups (mapcar #'substring-no-properties marks)))))
+    (should (= 4 (length (delete-dups (mapcar #'substring-no-properties marks)))))
     (if (and (display-images-p) (image-type-available-p 'svg))
         (progn
-          (should (= 3 (length (delete-dups (mapcar (lambda (img) (plist-get (cdr img) :data))
+          (should (= 4 (length (delete-dups (mapcar (lambda (img) (plist-get (cdr img) :data))
                                                     images)))))
           (dolist (img images)
             (should (eq (car img) 'image))

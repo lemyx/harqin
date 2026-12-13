@@ -318,6 +318,11 @@ Moving down from the header always enters the session list directly."
   "Running terminal indicator in History."
   :group 'harqin)
 
+(defface harqin--locked
+  '((((background dark)) :foreground "#f49da9") (t :foreground "#a33251"))
+  "Session held by a writer outside a verified live terminal."
+  :group 'harqin)
+
 (defface harqin--archive-icon
   '((((background dark)) :foreground "#efbd7f") (t :foreground "#955414"))
   "Archive indicator in History."
@@ -344,6 +349,9 @@ Moving down from the header always enters the session list directly."
             :archived
             (icon "⇩" 'harqin--archive-icon
                   "M12 2.5V11 M8 7l4 4 4-4 M6 10l-3 5v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4l-3-5 M3 15h5l2 2h4l2-2h5")
+            :locked
+            (icon "L" 'harqin--locked
+                  "M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z M7 10V7a5 5 0 0 1 10 0v3 M12 14v3")
             :running
             (icon "▷" 'harqin--running
                   "M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z M7 9l3 3-3 3 M13 15h4")))))
@@ -352,6 +360,8 @@ Moving down from the header always enters the session list directly."
   (let ((live (plist-get row :live))
         (archived (equal 1 (plist-get row :archived))))
     (cond (live (concat (when archived "Archived · ") "Running · " (plist-get live :address)))
+          ((harqin--owner-pid row)
+           (format "%sLocked · PID %d" (if archived "Archived · " "") (harqin--owner-pid row)))
           (archived "Archived")
           (t "History"))))
 
@@ -369,11 +379,12 @@ Moving down from the header always enters the session list directly."
 (defun harqin--insert-status (row icons column)
   "Center the state icons under the six-column STATUS heading."
   (let ((archive (and (equal 1 (plist-get row :archived)) (plist-get icons :archived)))
-        (running (and (plist-get row :live) (plist-get icons :running))))
-    (harqin--place (+ column (if (and archive running) 1 2)))
-    (insert (propertize (if (and archive running)
-                            (concat archive running)
-                          (or archive running (plist-get icons :history)))
+        (activity (cond ((plist-get row :live) (plist-get icons :running))
+                        ((harqin--owner-pid row) (plist-get icons :locked)))))
+    (harqin--place (+ column (if (and archive activity) 1 2)))
+    (insert (propertize (if (and archive activity)
+                            (concat archive activity)
+                          (or archive activity (plist-get icons :history)))
                         'help-echo (harqin--status-text row)))))
 
 ;;;; Shared History, Active and Transcript presentation
@@ -819,7 +830,7 @@ Use p to switch projects and P to file a session.  Manage folders and
 projects with \\[harqin-project-menu].  Use R to rename, a to archive or
 unarchive, and TAB to open Active.  Use b to back up or r to restore.
 The asterisk on Antigravity denotes desktop sessions (automatic transfer).
-Press i for status and terminal address.
+Press i for status, terminal address or the PID of a locked session.
 
 Mark with m and unmark with u.  Use * for all filtered sessions or U
 to clear marks.  D permanently deletes marked sessions or the current one.

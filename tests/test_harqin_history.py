@@ -62,6 +62,8 @@ class History(unittest.TestCase):
         with path.open("r+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.assertEqual(self.call("sync-home")["owners"], [["codex:" + SID, os.getpid()]])
+            self.assertEqual(self.call("owners"), [["codex:" + SID, os.getpid()]])
+        self.assertEqual(self.call("owners"), [])
         self.assertEqual(self.call("sync-home")["owners"], [])
         self.assertNotIn("pid", self.call("list")[0])
 
