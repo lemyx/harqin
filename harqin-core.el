@@ -26,6 +26,10 @@
   "Open Harqin on a clean interactive Emacs startup."
   :type 'boolean)
 
+(defcustom harqin-layout 'dashboard
+  "Initial layout when opening Harqin automatically."
+  :type '(choice (const dashboard) (const sidebar)))
+
 (defcustom harqin-default-tab 'history
   "Initial tab when opening Harqin."
   :type '(choice (const history) (const active)))

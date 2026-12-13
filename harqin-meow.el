@@ -244,7 +244,7 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
 
 (defun harqin--meow-enable ()
   "Enable Harqin's optional Meow integrations."
-  (dolist (mode '(harqin-home-mode harqin-transcript-mode))
+  (dolist (mode '(harqin-home-mode harqin-sidebar-mode harqin-transcript-mode))
     (unless (assq mode (default-value 'meow-mode-state-list))
       (let ((rule (cons mode 'motion)))
         (push rule harqin--meow-rules)

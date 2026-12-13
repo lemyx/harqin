@@ -27,13 +27,17 @@
           harqin--filtered-titles (plist-get data :filtered_titles)
           harqin--rows (plist-get data :rows))))
 
+(defvar harqin--history-updated-hook nil
+  "Hook run after reading the session index in History.")
+
 (defun harqin--list (&optional reset indexed)
   (harqin--read-dashboard)
   (setq harqin--live (harqin--live-records))
   (when (and indexed (harqin--inherit-live-projects))
     (harqin--read-dashboard))
   (harqin--sync-terminal-names)
-  (harqin--render reset))
+  (harqin--render reset)
+  (run-hooks 'harqin--history-updated-hook))
 
 (defun harqin--index-finished (home proc)
   "Refresh HOME from the completed indexer PROC."
