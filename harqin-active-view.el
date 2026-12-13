@@ -166,14 +166,20 @@ Keep children that need input visible.  REVEAL opens just the target path."
                  'face 'shadow 'help-echo (plist-get row :uid))))))))
 
 (defun harqin--active-header ()
-  (harqin--header-line
-   (cond
-    (harqin--project-focus "  j/k Preview  RET Select  l Select  Esc Cancel")
-    (t (concat "  RET Open  o Observe  n New  N Duplicate  / Search"
+  (let ((count (hash-table-count harqin--marks)))
+    (cond
+     (harqin--project-focus
+      (harqin--header-line "  j/k Preview  RET Select  l Select  Esc Cancel"))
+     ((> count 0)
+      (concat (propertize (format "  %d marked" count) 'face '(bold success))
+              (harqin--header-line "  m Mark  u Unmark  U Clear  * All  ? Actions  TAB History")))
+     (t
+      (harqin--header-line
+       (concat "  RET Open  o Observe  n New  N Duplicate  / Search"
                (when harqin-enable-jump "  f Jump")
                "  s " (capitalize (symbol-name herdrel-agents--sort))
-               "  ? Menu  TAB History  p Projects  z Fold  a "
-               (if herdrel-agents--show-all "Agents" "All") "  g Refresh")))))
+               "  ? Menu  TAB History  m Mark  p Projects  z Fold  a "
+               (if herdrel-agents--show-all "Agents" "All") "  g Refresh"))))))
 
 (defun harqin--active-render (&optional reset preferred)
   "Redraw Active, following the terminal address through live reordering."
@@ -196,7 +202,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
                     (buffer-local-value 'harqin--total harqin--active-home) 0))
          first target project-point tabs)
     (unless wide (setq harqin--project-focus nil))
-    (harqin--prune-marks rows)
+    (harqin--prune-marks (seq-filter #'harqin--active-markable-p rows))
     (setq harqin--width width harqin--mark-image nil harqin--project-ids (mapcar #'car entries)
           herdrel-agents--dirty nil header-line-format (harqin--active-header))
     (erase-buffer)
@@ -279,6 +285,105 @@ Keep children that need input visible.  REVEAL opens just the target path."
   (if (string-empty-p harqin--query) (herdrel-ui-quit-window)
     (harqin-active-search "")))
 
+(defun harqin--active-markable-p (row)
+  (equal (plist-get (plist-get row :live) :state) "live"))
+
+(defun harqin-active-mark (&optional clear)
+  "Mark a live terminal or CLEAR its mark, then advance."
+  (interactive)
+  (let ((row (harqin--at-point)))
+    (unless (harqin--active-markable-p row) (user-error "Select a live terminal"))
+    (if clear (remhash (plist-get row :uid) harqin--marks)
+      (puthash (plist-get row :uid) t harqin--marks))
+    (harqin--render)
+    (harqin--next-session 1)))
+
+(defun harqin-active-unmark ()
+  "Unmark the terminal at point."
+  (interactive)
+  (harqin-active-mark t))
+
+(defun harqin-active-mark-all ()
+  "Mark all live terminals shown by the current filters and folds."
+  (interactive)
+  (when harqin--project-focus (user-error "Select a project first"))
+  (save-excursion
+    (goto-char (point-min))
+    (while (not (eobp))
+      (when-let* ((row (harqin--at-point t)) ((harqin--active-markable-p row)))
+        (puthash (plist-get row :uid) t harqin--marks))
+      (forward-line 1)))
+  (harqin--render))
+
+(defun harqin--active-targets ()
+  "Snapshot the marked terminals or the live terminal at point."
+  (unless harqin--project-focus
+    (let ((addresses (if (> (hash-table-count harqin--marks) 0)
+                         (hash-table-keys harqin--marks)
+                       (when-let* ((row (harqin--at-point t)) ((harqin--active-markable-p row)))
+                         (list (plist-get row :uid))))))
+      (mapcar (lambda (addr)
+                (cons addr (plist-get (herdrel-state-terminal herdrel--state addr) :created_ms)))
+              addresses))))
+
+(defun harqin--active-apply (action)
+  "Apply a shared metadata ACTION to the menu snapshot, retaining failed marks."
+  (let ((targets (transient-scope 'harqin-active-menu))
+        (count 0) failures)
+    (unless targets (user-error "Select a live terminal"))
+    (herdrel-ensure-connected)
+    (pcase-dolist (`(,addr . ,created) targets)
+      (condition-case err
+          (let ((rec (herdrel-state-terminal herdrel--state addr)))
+            (unless (and (equal (plist-get rec :state) "live")
+                         (equal created (plist-get rec :created_ms)))
+              (user-error "Terminal changed or exited"))
+            (pcase action
+              ('pin (herdrel-set-pinned addr t))
+              ('unpin (herdrel-set-pinned addr nil))
+              ('unread (herdrel-mark-unread addr)))
+            (remhash addr harqin--marks)
+            (cl-incf count))
+        (error (push (format "%s: %s" addr (error-message-string err)) failures))))
+    (harqin--render)
+    (message "Updated %d terminal(s)%s" count
+             (if failures (concat " · " (string-join failures " · ")) ""))))
+
+(defun harqin-active-pin ()
+  "Pin selected terminals."
+  (interactive)
+  (harqin--active-apply 'pin))
+
+(defun harqin-active-unpin ()
+  "Unpin selected terminals."
+  (interactive)
+  (harqin--active-apply 'unpin))
+
+(defun harqin-active-unread ()
+  "Mark the latest turn of selected terminals unread."
+  (interactive)
+  (harqin--active-apply 'unread))
+
+(transient-define-prefix harqin-active-menu ()
+  "Manage Active terminals.  Only metadata commands use multiple targets."
+  [["View"
+    ("s" "Cycle sort" herdrel-agents-toggle-sort)
+    ("a" "Toggle shells" herdrel-agents-toggle-all)
+    ("f" "Toggle finished" herdrel-agents-toggle-finished)
+    ("z" "Fold" herdrel-agents-toggle-fold)
+    ("G" "Projects" harqin-active-filter-group)]
+   ["Selected" :if (lambda () (transient-scope))
+    ("p" "Pin" harqin-active-pin)
+    ("P" "Unpin" harqin-active-unpin)
+    ("u" "Mark unread" harqin-active-unread)]
+   ["At point"
+    ("o" "Observe" herdrel-agents-observe)
+    ("m" "Set Core group" herdrel-set-group)
+    ("N" "Duplicate" herdrel-duplicate)
+    ("H" "Herdrel menu" herdrel-agents-menu)]]
+  (interactive)
+  (transient-setup 'harqin-active-menu nil nil :scope (harqin--active-targets)))
+
 (defun harqin--active-setup ()
   "Install dashboard commands locally, leaving the native overview alone."
   (harqin--setup-table)
@@ -293,7 +398,9 @@ Keep children that need input visible.  REVEAL opens just the target path."
      "h" #'harqin--focus-projects "<left>" #'harqin--focus-projects
      "<remap> <meow-next>" #'harqin--next-session "<remap> <meow-prev>" #'harqin--previous-session
      "<remap> <next-line>" #'harqin--next-session "<remap> <previous-line>" #'harqin--previous-session
-     "f" #'harqin-jump-session)))
+     "m" #'harqin-active-mark "u" #'harqin-active-unmark
+     "*" #'harqin-active-mark-all "U" #'harqin-unmark-all
+     "?" #'harqin-active-menu "f" #'harqin-jump-session)))
 
 (provide 'harqin-active-view)
 ;;; harqin-active-view.el ends here
