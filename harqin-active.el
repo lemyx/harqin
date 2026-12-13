@@ -131,7 +131,7 @@ Do not use the shared, user-editable terminal label as a History title."
         ;; Codex can show just the parent workspace name when started in a subdir.
         (when (and parent (equal title (file-name-nondirectory (directory-file-name parent))))
           (setq title ""))))
-    (unless (member title (list "" (plist-get rec :address) cwd leaf))
+    (unless (member title (list "" "Session" (plist-get rec :address) cwd leaf))
       title)))
 
 (defun harqin--task-details (rec agent home)
@@ -153,25 +153,29 @@ Resolve only exact matches in HOME, including rows hidden by History search."
          (folder (and cwd (herdrel--nonempty (file-name-nondirectory (directory-file-name cwd)))))
          (program (harqin--agent (list :agent agent))))
     (list :title (or task (string-join (delq nil (list program folder)) " · "))
-          :session original :alias alias :task-name task)))
+          :session original :alias alias :buffer-name (or task folder))))
 
 (defun harqin-terminal-buffer-name (address rec)
-  "Format ADDRESS and REC with the local topic in Herdrel's group field.
-Use as `herdrel-vt-buffer-name-function'.  With no matching project,
-return nil to retain the native name.  Never change the Core group."
+  "Use the local topic and task in the configured group and name fields.
+Format a copy of REC so Core keeps its original labels and ADDRESS."
   (when-let* ((rec)
-              ((memq 'group herdrel-vt-buffer-name-fields))
               ((not (herdrel-address-machine address)))
-              (home (get-buffer harqin--buffer))
-              (name (with-current-buffer home
-                      (plist-get (harqin--project-by-id
-                                  (harqin--terminal-project rec)) :name))))
-    (let ((harqin--naming-group (cons address name))
-          (herdrel-vt-buffer-name-function nil))
-      (herdrel-vt-format-buffer-name address rec))))
+              (home (get-buffer harqin--buffer)))
+    (let* ((project (and (memq 'group herdrel-vt-buffer-name-fields)
+                         (with-current-buffer home
+                           (plist-get (harqin--project-by-id
+                                       (harqin--terminal-project rec)) :name))))
+           (agent (and (memq 'name herdrel-vt-buffer-name-fields) (harqin--live-agent rec)))
+           (task (and agent (plist-get (harqin--task-details rec agent home) :buffer-name)))
+           (harqin--naming-group (and project (cons address project)))
+           (herdrel-vt-buffer-name-function nil))
+      (when (or project task)
+        ;; The formatter already honors explicit herdrel.name labels, length
+        ;; limits, field order and address formatting. Supply only a fallback.
+        (herdrel-vt-format-buffer-name address (if task (cons :name (cons task rec)) rec))))))
 
 (defun harqin--sync-terminal-names ()
-  "Reflect project edits in attached buffers without overriding manual names."
+  "Sync tasks and projects without overriding manually named buffers."
   (when (and (eq herdrel-vt-buffer-name-function #'harqin-terminal-buffer-name)
              (herdrel-connected-p))
     (maphash (lambda (address buffer)

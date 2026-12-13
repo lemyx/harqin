@@ -183,8 +183,10 @@ Keep children that need input visible.  REVEAL opens just the target path."
        (concat "  RET Open  o Observe  R Rename  n New  N Duplicate  / Search"
                (when harqin-enable-jump "  f Jump")
                "  s " (capitalize (symbol-name herdrel-agents--sort))
-               "  ? Menu  TAB History  m Mark  p Projects  z Fold  a "
-               (if herdrel-agents--show-all "Agents" "All") "  g Refresh"))))))
+               "  ? Menu  TAB History  m Mark  p Projects  z Fold"
+               (when (>= harqin--width 150)
+                 (if herdrel-agents--show-all "  a Agents" "  a All"))
+               "  g Refresh"))))))
 
 (defun harqin--active-render (&optional reset preferred)
   "Redraw Active, following the terminal address through live reordering."

@@ -198,7 +198,8 @@ History 中的 =↳= 标记来自 Codex 的 =forked_from_id= ，保留时间顺�
 - *自动注入会将历史内容发送给选中的 Agent，可能触发模型请求和费用。*
   只想查阅记录时用 =v=，本地阅读不会提交提示词。
 
-要在终端缓冲区名称中显示本机项目，可以在加载 Harqin 后加入以下配置。
+要在终端缓冲区名称中显示本机项目和当前任务，可以在加载 Harqin 后加入以下配置。
+例如 =*herdrel: Emacs · Active 面板重构 · Codex (t1c)*= 。长任务名按 Herdrel 的规则截短。
 Home 没有匹配项目时沿用原生组名，手动改过的缓冲区名会保留。
 
 #+begin_src emacs-lisp

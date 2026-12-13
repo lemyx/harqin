@@ -1566,6 +1566,32 @@
               (should (equal (herdrel-terminal-field rec 'group) "Native"))))
           (should (equal (herdrel-terminal-field rec 'group) "Native")))))))
 
+(ert-deftest harqin-test-active-task-buffer-name ()
+  "Follow History and task labels without changing the record or user fields."
+  (let* ((herdrel--doc nil)
+         (herdrel-vt-buffer-name-fields '(group name program address))
+         (herdrel-vt-buffer-name-function #'harqin-terminal-buffer-name)
+         (rec '(:address "t1" :state "live" :argv ["codex" "resume" "demo"]
+                         :labels (:herdrel.home-project "dev") :status (:app "codex")))
+         (original (copy-tree rec))
+         (named (append '(:labels (:herdrel.home-project "dev" :herdrel.name "任务")) rec)))
+    (with-temp-buffer
+      (harqin-home-mode)
+      (let ((harqin--buffer (buffer-name)))
+        (setq harqin--catalog '((:id "dev" :name "Editing"))
+              harqin--rows (list (append '(:alias "Library") harqin-test-row)))
+        (should (equal (herdrel-vt-format-buffer-name "t1" rec)
+                       "*herdrel: Editing · Library · Codex (t1)*"))
+        (should (equal (herdrel-vt-format-buffer-name "t1" named)
+                       "*herdrel: Editing · 任务 · Codex (t1)*"))
+        (should (equal (herdrel-vt-format-buffer-name "remote/t1" rec)
+                       "*herdrel: Codex (remote/t1)*"))
+        (let ((herdrel-vt-buffer-name-fields '(program address)))
+          (should (equal (herdrel-vt-format-buffer-name "t1" named) "*herdrel: Codex (t1)*")))
+        (setq harqin--catalog nil)
+        (should (equal (herdrel-vt-format-buffer-name "t1" rec) "*herdrel: Library · Codex (t1)*"))
+        (should (equal rec original))))))
+
 (ert-deftest harqin-test-topic-terminal-names ()
   "Match local topics without renaming remote or manually named buffers."
   (let ((herdrel--doc nil)
