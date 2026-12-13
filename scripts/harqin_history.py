@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 from typing import NamedTuple, Optional
 from urllib.parse import unquote
 
@@ -496,6 +497,8 @@ def sync(db):
         db.executemany("UPDATE sessions SET native=1 WHERE uid=?", native_ids)
         for args in changes:
             # A native deletion may have committed while we parsed the file.
+            if args[0] == "codex" and not Path(json.loads(args[6])[1][-1][0]).is_file():
+                continue
             if args[0] in ("agy", "kiro") and not Path(json.loads(args[6])[1]).is_file():
                 continue
             store(db, *args)
@@ -672,18 +675,93 @@ def delete_sources(agent, sid, stamp):
     return transcript_path, metadata, lock
 
 
-def delete_one(db, uid):
+def codex_delete_files(root, sid, stamp):
+    """Verify the indexed pages against Codex's own thread and rollout metadata."""
+    if not stamp or len(sid) != 36 or str(uuid.UUID(sid)) != sid:
+        raise ValueError("No verified Codex UUID or local history. Refresh first")
+    states = list(root.glob("state_*.sqlite"))
+    if len(states) != 1 or states[0].is_symlink() or os.environ.get("CODEX_SQLITE_HOME"):
+        raise ValueError("Cannot identify a unique local Codex database")
+    state = states[0]
+    with reader(state) as src:
+        rows = src.execute("SELECT rollout_path, archived, thread_source, source "
+                           "FROM threads WHERE id=?", (sid,)).fetchall()
+    if len(rows) != 1 or codex_is_internal(*rows[0][2:]):
+        raise ValueError("No matching Codex user thread. Refresh first")
+    current, archived = rows[0][:2]
+    folder = root / ("archived_sessions" if archived else "sessions")
+    version, pages, _ = json.loads(stamp)
+    if version != 3 or not pages:
+        raise ValueError("Refresh History before deleting a Codex session")
+    paths = []
+    for name, modified, size in pages:
+        path = Path(name)
+        if (not path.is_relative_to(folder) or path.resolve(strict=True) != path
+                or not path.is_file() or not re.fullmatch(
+                    rf"rollout-.*{sid}(?:_[0-9a-f-]{{36}})?\.jsonl(?:\.zst)?", path.name)):
+            raise ValueError("Codex rollout path mismatch")
+        stat = path.stat()
+        if (stat.st_uid != os.getuid() or stat.st_nlink != 1
+                or (stat.st_mtime_ns, stat.st_size) != (modified, size)):
+            raise ValueError("Codex session changed. Refresh History first")
+        with contextlib.closing(records(path)) as items:
+            first = next(items, {})
+        meta = first.get("payload", {})
+        if (first.get("type") != "session_meta" or meta.get("id") != sid
+                or codex_is_internal(meta.get("thread_source"), meta.get("source"))):
+            raise ValueError("Codex rollout identity mismatch")
+        paths.append(path)
+    # Compression may leave the original .jsonl path in the state database.
+    if current not in (str(paths[-1]), str(paths[-1]).removesuffix(".zst")):
+        raise ValueError("Codex thread changed. Refresh History first")
+    with reader(state) as src:
+        for path in paths:
+            plain = str(path).removesuffix(".zst")
+            compressed = plain + ".zst"
+            if ((os.path.lexists(plain) and os.path.lexists(compressed)) or
+                    src.execute("SELECT 1 FROM threads WHERE id != ? AND rollout_path IN (?,?)",
+                                (sid, plain, compressed)).fetchone()):
+                raise ValueError("Ambiguous or shared Codex rollout")
+    return state, paths
+
+
+class DeleteFailure(RuntimeError):
+    """A safe failure message without any native CLI output."""
+
+
+def codex_delete(sid, stamp):
+    """Let the local Codex CLI acquire its own writer lock and delete by UUID."""
+    from harqin_sessions import lock_owner
+    root = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
+    binary = shutil.which("codex")
+    if not binary:
+        raise ValueError("Codex CLI not found")
+    options = dict(cwd=HOME, env=dict(os.environ, CODEX_HOME=str(root)),
+                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                   timeout=15)
+    try:
+        help_text = subprocess.run([binary, "delete", "--help"], **options)
+        if help_text.returncode or b"--force" not in help_text.stdout:
+            raise ValueError("Update Codex CLI to a version with delete --force")
+        state, paths = codex_delete_files(root, sid, stamp)
+        lock = root / "thread-writer-locks" / (sid + ".lock")
+        if lock.is_symlink() or lock.parent.is_symlink() or lock_owner([lock]):
+            raise ValueError("Cannot verify an idle Codex session. Refresh first")
+        result = subprocess.run([binary, "delete", "--force", sid], **options)
+    except subprocess.TimeoutExpired as exc:
+        raise DeleteFailure("Codex timed out. Check the session before retrying") from exc
+    if result.returncode:
+        raise DeleteFailure("Codex refused deletion. Check for open clients and refresh with g")
+    with reader(state) as src:
+        if src.execute("SELECT 1 FROM threads WHERE id=?", (sid,)).fetchone():
+            raise DeleteFailure("Codex thread still indexed. Harqin entry retained")
+    return [Path(str(path).removesuffix(".zst") + suffix)
+            for path in paths for suffix in ("", ".zst")]
+
+
+def delete_acp_session(agent, sid, stamp):
     from harqin_sessions import acp_delete, kiro_owner, owner
-    agent, sid = uid.split(":")
-    row = db.execute("SELECT stamp,native FROM sessions WHERE uid=? AND agent=? AND sid=?",
-                     (uid, agent, sid)).fetchone()
-    if not row or not row["native"]:
-        raise ValueError("No current native session")
-    if not sys.platform.startswith("linux"):
-        raise ValueError("Cannot verify ownership on this platform")
-    if owner(agent, sid):
-        raise ValueError("Session in use")
-    transcript_path, metadata, lock = delete_sources(agent, sid, row["stamp"])
+    transcript_path, metadata, lock = delete_sources(agent, sid, stamp)
 
     @contextlib.contextmanager
     def guard():
@@ -695,7 +773,7 @@ def delete_one(db, uid):
         with open(lock, "r+b", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            current = delete_sources(agent, sid, row["stamp"])
+            current = delete_sources(agent, sid, stamp)
             if (current != (transcript_path, metadata, lock)
                     or not os.path.samestat(os.fstat(handle.fileno()), lock.stat())
                     or (agent == "kiro" and lock.stat().st_size)):
@@ -703,12 +781,29 @@ def delete_one(db, uid):
             yield
 
     acp_delete(agent, sid, guard)
-    for path in (transcript_path, metadata):
+    return transcript_path, metadata
+
+
+def delete_one(db, uid):
+    from harqin_sessions import owner
+    agent, sid = uid.split(":")
+    row = db.execute("SELECT stamp,native FROM sessions WHERE uid=? AND agent=? AND sid=?",
+                     (uid, agent, sid)).fetchone()
+    # Archived Codex rollouts have native=0 because they cannot be resumed.
+    if not row or (not row["native"] and agent != "codex"):
+        raise ValueError("No current native session")
+    if not sys.platform.startswith("linux"):
+        raise ValueError("Cannot verify ownership on this platform")
+    if owner(agent, sid):
+        raise ValueError("Session in use")
+    paths = (codex_delete(sid, row["stamp"]) if agent == "codex"
+             else delete_acp_session(agent, sid, row["stamp"]))
+    for path in paths:
         try:
             path.lstat()
         except FileNotFoundError:
             continue
-        raise RuntimeError("Native session files remain")
+        raise DeleteFailure("Native session files remain. Harqin entry retained")
     db.execute("DELETE FROM session_projects WHERE uid=?", (uid,))
     db.execute("DELETE FROM sessions WHERE uid=?", (uid,))
 
@@ -733,6 +828,8 @@ def delete_many(db, uids):
             status, reason = "failed", "Invalid metadata or CLI response. Check native storage"
         except ValueError as exc:
             status, reason = "skipped", str(exc)
+        except DeleteFailure as exc:
+            status, reason = "failed", str(exc)
         except (RuntimeError, OSError, sqlite3.Error, TypeError, KeyError, AttributeError):
             status, reason = "failed", "Check native storage and refresh. Harqin entry retained"
         results.append(dict(uid=uid, status=status, reason=reason))
