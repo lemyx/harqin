@@ -500,7 +500,7 @@ def sync(db):
             # A native deletion may have committed while we parsed the file.
             if args[0] == "codex" and not Path(json.loads(args[6])[1][-1][0]).is_file():
                 continue
-            if args[0] in ("agy", "kiro") and not Path(json.loads(args[6])[1]).is_file():
+            if args[0] in ("agy", "agy-desktop", "kiro") and not Path(json.loads(args[6])[1]).is_file():
                 continue
             store(db, *args)
         merge_codex_pages(db, redirects)
@@ -649,8 +649,9 @@ def kiro_delete_directory(sid):
 
 def delete_sources(agent, sid, stamp):
     """Derive native paths independently of the index, including restored rows."""
-    if agent == "agy":
-        root = HOME / ".gemini/antigravity-cli"
+    if agent in ("agy", "agy-desktop"):
+        folder = "antigravity" if agent == "agy-desktop" else "antigravity-cli"
+        root = HOME / ".gemini" / folder
         transcript_path = root / "brain" / sid / ".system_generated/logs/transcript.jsonl"
         metadata = root / "conversations" / (sid + ".db")
         lock = root / "presence" / (sid + ".lock")
@@ -890,20 +891,64 @@ def delete_acp_session(agent, sid, stamp):
     return transcript_path, metadata
 
 
-def delete_one(db, uid):
+def desktop_files(sid, stamp):
+    """Check the local Desktop store independently of the shared hub catalog."""
+    from harqin_sessions import lock_owner
+    if len(sid) != 36 or str(uuid.UUID(sid)) != sid or not stamp:
+        raise ValueError("Desktop requires an indexed local conversation UUID")
+    _, metadata, lock = delete_sources("agy-desktop", sid, stamp)
+    root = metadata.parent.parent
+    if os.path.lexists(root.parent / "antigravity-cli/conversations" / metadata.name):
+        raise ValueError("Ambiguous Antigravity CLI and Desktop conversation ID")
+    files = [metadata, lock, root / "annotations" / (sid + ".pbtxt"),
+             *[Path(str(metadata) + suffix) for suffix in ("-wal", "-shm", "-journal")]]
+    for path in files:
+        if os.path.lexists(path) and (path.resolve(strict=True) != path or not path.is_file()
+                                      or path.stat().st_nlink != 1 or path.stat().st_uid != os.getuid()):
+            raise ValueError("Unsafe Antigravity Desktop metadata")
+    with reader(metadata) as src:
+        if src.execute("SELECT DISTINCT cascade_id FROM trajectory_meta").fetchall() != [(sid,)]:
+            raise ValueError("Antigravity Desktop conversation ID mismatch")
+    if lock_owner([lock]):
+        raise ValueError("Antigravity Desktop session in use")
+    return [*files, root / "brain" / sid]
+
+
+def desktop_delete(sid, stamp):
+    """Only Desktop may remove its own files, including uploads and scratch."""
+    import harqin_desktop as desktop
+    paths = desktop_files(sid, stamp)
+    before = {path: path.stat() for path in (paths[0], paths[1], paths[-1])}
+    server = desktop.discover(HOME / ".gemini/antigravity")
+    desktop.check_idle(server, sid)
+    desktop_files(sid, stamp)
+    if any(not os.path.samestat(old, path.stat()) for path, old in before.items()):
+        raise ValueError("Desktop conversation changed. Refresh with g")
+    if not desktop.delete(server, sid):
+        raise DeleteFailure("Desktop deletion unconfirmed. Check Desktop before retrying")
+    return paths
+
+
+def delete_one(db, uid, desktop_confirmed):
     from harqin_sessions import owner
     agent, sid = uid.split(":")
     row = db.execute("SELECT stamp,native FROM sessions WHERE uid=? AND agent=? AND sid=?",
                      (uid, agent, sid)).fetchone()
-    # Archived Codex rollouts have native=0 because they cannot be resumed.
-    if not row or (not row["native"] and agent != "codex"):
+    # Desktop and archived Codex rows cannot be resumed directly.
+    if not row or (not row["native"] and agent not in ("codex", "agy-desktop")):
         raise ValueError("No current native session")
     if not sys.platform.startswith("linux"):
         raise ValueError("Cannot verify ownership on this platform")
     if owner(agent, sid):
         raise ValueError("Session in use")
-    paths = (codex_delete(sid, row["stamp"]) if agent == "codex"
-             else delete_acp_session(agent, sid, row["stamp"]))
+    if agent == "agy-desktop":
+        if not desktop_confirmed:
+            raise ValueError("Desktop requires confirmation of uploads and scratch deletion. Reload Harqin")
+        paths = desktop_delete(sid, row["stamp"])
+    elif agent == "codex":
+        paths = codex_delete(sid, row["stamp"])
+    else:
+        paths = delete_acp_session(agent, sid, row["stamp"])
     for path in paths:
         try:
             path.lstat()
@@ -914,7 +959,7 @@ def delete_one(db, uid):
     db.execute("DELETE FROM sessions WHERE uid=?", (uid,))
 
 
-def delete_many(db, uids):
+def delete_many(db, uids, confirmation=None):
     if not isinstance(uids, list) or not uids or not all(isinstance(uid, str) for uid in uids):
         raise ValueError("Expected a nonempty list of session IDs")
     for uid in uids:
@@ -924,7 +969,7 @@ def delete_many(db, uids):
         try:
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                delete_one(db, uid)
+                delete_one(db, uid, confirmation == "desktop-files")
             status, reason = "deleted", ""
         except FileNotFoundError:
             status, reason = "skipped", "Missing CLI, native files or session lock"
