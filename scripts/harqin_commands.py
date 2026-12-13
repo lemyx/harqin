@@ -72,7 +72,7 @@ def requests_for(number):
     return snapshot(number, lambda path: fetch(API + path))
 
 
-def snapshot(number, get):
+def discussion(number, get):
     """Read a complete, ordered snapshot from the public repository."""
     repo = get("")
     owner = repo["owner"]
@@ -90,17 +90,24 @@ def snapshot(number, get):
     if (len(ids) != issue["comments"] or ids != sorted(set(ids))
             or any(item["issue_url"] != url for item in comments)):
         raise ValueError("Comment history changed or incomplete. Read the issue again")
-    requests = []
+    original = []
     for item in comments:
         user = item.get("user") or {}
         if (user.get("type") != "User" or user.get("id") != owner["id"]
                 or item.get("performed_via_github_app")
                 or not item.get("created_at") or item["created_at"] != item["updated_at"]):
             continue
-        body = item.get("body") or ""
-        if body.lstrip("\r\n").startswith("/"):
-            requests.append((item["id"], body))
-    return requests
+        original.append(item)
+    return issue, original, comments
+
+
+def candidates(original):
+    return [(item["id"], item["body"]) for item in original
+            if (item.get("body") or "").lstrip("\r\n").startswith("/")]
+
+
+def snapshot(number, get):
+    return candidates(discussion(number, get)[1])
 
 
 def state_path():
