@@ -573,18 +573,19 @@
   (skip-unless (featurep 'meow))
   (ghostel-ensure-module)
   (save-window-excursion
-    (let* ((buf (ghostel-make-terminal "*herdrel reader test*"))
+    (let* ((sent nil)
+           (buf (ghostel-make-terminal "*herdrel reader test*"
+                                       :send (lambda (bytes) (push bytes sent))))
            (meow-keypad-describe-keymap-function nil)
            (herdrel--conn 'test)
            (rec '(:address "t14" :pid 51 :identity "id14" :state "live"
                            :argv ["/bin/codex" "resume" "demo"] :cwd "/tmp/"))
            (rows (list (append '(:uid "codex:other" :sid "other") harqin-test-row) harqin-test-row))
-           (owners '(("codex:demo" 989))) captured sent)
+           (owners '(("codex:demo" 989))) captured)
       (unwind-protect
           (progn
             (switch-to-buffer buf)
-            (setq-local herdrel-vt--address "t14" herdrel-vt--conn herdrel--conn
-                        ghostel-pty-out-function (lambda (bytes) (push bytes sent)))
+            (setq-local herdrel-vt--address "t14" herdrel-vt--conn herdrel--conn)
             (harqin-terminal-normal-state buf)
             (harqin-test-menu-mode 1)
             (cl-letf (((symbol-function 'herdrel-connected-p) (lambda () t))
@@ -1307,8 +1308,9 @@
 
 (ert-deftest harqin-test-topic-active-membership ()
   "Share topics with Active while preserving the native overview's own groups."
-  (let ((rec '(:address "t1" :pid 123 :argv ["codex"]
-                        :cwd "/tmp/a/src/" :labels (:herdrel.home-project "other"))))
+  (let ((herdrel--doc nil)
+        (rec '(:address "t1" :pid 123 :argv ["codex"] :cwd "/tmp/a/src/"
+                        :labels (:herdrel.home-project "other" :herdrel.group "Native"))))
     (with-temp-buffer
       (harqin-home-mode)
       (setq harqin--catalog '((:id "dev" :name "Editing" :workspaces ("/tmp/a"))
@@ -1327,9 +1329,48 @@
       (let ((home (current-buffer)))
         (with-temp-buffer
           (setq harqin--active-home home)
-          (should (equal (herdrel-terminal-workspace rec) "Editing"))
-          (setq harqin--active-home nil)
-          (should (equal (herdrel-terminal-workspace rec) "src")))))))
+          (let ((harqin--active-groups (make-hash-table :test 'eq))
+                (remote (plist-put (copy-sequence rec) :address "remote/t1")))
+            (should (equal (herdrel-terminal-field rec 'group) "Editing"))
+            (should (equal (herdrel-terminal-field rec 'cwd-name) "src"))
+            (should (equal (herdrel-terminal-field remote 'group) "Native"))
+            (should (equal (herdrel-terminal-field remote 'machine) "remote"))
+            (with-temp-buffer
+              (should (equal (herdrel-terminal-field rec 'group) "Native"))))
+          (should (equal (herdrel-terminal-field rec 'group) "Native")))))))
+
+(ert-deftest harqin-test-topic-terminal-names ()
+  "Match local topics without renaming remote or manually named buffers."
+  (let ((herdrel--doc nil)
+        (herdrel--state (herdrel-state-create))
+        (herdrel--buffers (make-hash-table :test 'equal))
+        (herdrel-vt-buffer-name-fields '(group name program address))
+        (herdrel-vt-buffer-name-function #'harqin-terminal-buffer-name)
+        (rec '(:address "t1" :state "live" :argv ["codex"] :status (:app "codex")
+                        :labels (:herdrel.group "Native" :herdrel.home-project "dev"))))
+    (with-temp-buffer
+      (harqin-home-mode)
+      (let ((harqin--buffer (buffer-name)))
+        (setq harqin--catalog '((:id "dev" :name "Editing")))
+        (should (equal "*herdrel: Editing · Codex (t1)*" (herdrel-vt-format-buffer-name "t1" rec)))
+        (should (equal "*herdrel: Native · Codex (remote/t1)*"
+                       (herdrel-vt-format-buffer-name "remote/t1" rec)))
+        (should (equal "Native" (herdrel-terminal-group rec)))
+        (with-temp-buffer
+          (setq-local herdrel-vt--address "t1")
+          (puthash "t1" (current-buffer) herdrel--buffers)
+          (puthash "t1" rec (herdrel-state-terminals herdrel--state))
+          (cl-letf (((symbol-function 'herdrel-connected-p) (lambda () t)))
+            (harqin--sync-terminal-names)
+            (should (equal (buffer-name) "*herdrel: Editing · Codex (t1)*"))
+            (with-current-buffer harqin--buffer (setq harqin--catalog '((:id "dev" :name "Docs"))))
+            (harqin--sync-terminal-names)
+            (should (equal (buffer-name) "*herdrel: Docs · Codex (t1)*"))
+            (rename-buffer " *hand-picked name*")
+            (harqin--sync-terminal-names)
+            (should (equal (buffer-name) " *hand-picked name*"))))
+        (setq harqin--catalog nil)
+        (should (equal "*herdrel: Native · Codex (t1)*" (herdrel-vt-format-buffer-name "t1" rec)))))))
 
 (ert-deftest harqin-test-topic-active-selection ()
   "Use the selected Active terminal for launch and management, even after a filter."
@@ -1449,7 +1490,7 @@
         (should (equal harqin--project "inbox"))))))
 
 (ert-deftest harqin-test-history-active-tabs ()
-  "Reuse native workspace groups without changing the global Herdrel overview."
+  "Cycle native Active views while keeping local projects distinct from groups."
   (save-window-excursion
     (with-temp-buffer
       (switch-to-buffer (current-buffer))
@@ -1458,23 +1499,30 @@
              (harqin--buffer (buffer-name))
              (harqin--active-buffer (generate-new-buffer-name "*Test Active*"))
              (herdrel--state (herdrel-state-create))
+             (herdrel--doc nil)
              (codex '(:address "t1" :state "live" :pid 101 :cwd "/tmp/"
+                               :labels (:herdrel.group "Native" :herdrel.home-project "dev")
+                               :foreground (:cwd "/tmp/src")
                                :argv ["/bin/codex" "resume" "demo"] :status (:app "codex" :state "working")))
              (kiro '(:address "t2" :state "live" :pid 102 :cwd "/tmp/"
                               :argv ["kiro-cli" "chat"] :foreground (:name "kiro-cli")))
              (shell '(:address "t3" :state "live" :argv ["bash"] :cwd "/tmp/"))
-             opened)
+             opened duplicate)
         (setf (herdrel-state-order herdrel--state) '("t1" "t2" "t3"))
         (dolist (rec (list codex kiro shell))
           (puthash (plist-get rec :address) rec (herdrel-state-terminals herdrel--state)))
         (cl-letf (((symbol-function 'herdrel-connected-p) (lambda () t))
                   ((symbol-function 'herdrel-ensure-connected) #'ignore)
                   ((symbol-function 'harqin-refresh) #'ignore)
+                  ((symbol-function 'herdrel-ui--read-command) (lambda (_machine) "claude"))
+                  ((symbol-function 'herdrel-create-terminal)
+                   (lambda (&rest args) (setq duplicate args)))
                   ((symbol-function 'herdrel-open-terminal)
                    (lambda (addr &rest args) (push (cons addr args) opened))))
           (unwind-protect
               (progn
-                (setq harqin--rows (list harqin-test-row))
+                (setq harqin--catalog '((:id "dev" :name "Editing"))
+                      harqin--rows (list harqin-test-row))
                 (harqin--core-changed)
                 (should (equal harqin--total 2))
                 (should (plist-get (harqin--at-point) :temporary))
@@ -1486,8 +1534,26 @@
                 (execute-kbd-macro (kbd "TAB"))
                 (should (derived-mode-p 'herdrel-agents-mode))
                 (harqin-test-check-header-keys)
+                (should (string-match-p "s Group" header-line-format))
+                (should (string-match-p "N Duplicate" header-line-format))
+                (should (eq herdrel-agents--sort 'group))
+                (should (herdrel-agents--find-prop 'herdrel-agents-target "Editing"))
                 (should (equal (get-text-property (point) 'herdrel-address) "t1"))
                 (should (equal (key-binding "z") #'herdrel-agents-toggle-fold))
+                (should (eq (key-binding "n") #'harqin-new))
+                (should (eq (key-binding "N") #'herdrel-duplicate))
+                (cl-letf (((symbol-function 'completing-read)
+                           (lambda (_prompt names &rest _)
+                             (should (member "Editing" names))
+                             (should-not (member "Native" names))
+                             "Editing")))
+                  (execute-kbd-macro "G"))
+                (should (herdrel-agents--find-prop 'herdrel-address "t1"))
+                (should-not (herdrel-agents--find-prop 'herdrel-address "t2"))
+                (herdrel-agents-filter-group "")
+                (should (equal (herdrel-terminal-group codex) "Native"))
+                (execute-kbd-macro "N")
+                (should (equal duplicate '(:on nil :cwd "/tmp/src" :group "Native" :line "claude")))
                 (should (eq (lookup-key herdrel-agents-mode-map (kbd "TAB"))
                             #'herdrel-agents-toggle-fold))
                 (should (string-match-p "History  2   Active  2" (buffer-string)))
@@ -1498,7 +1564,16 @@
                   (should (memq 'harqin--kiro (ensure-list (get-text-property pos 'face)))))
                 (execute-kbd-macro "o")
                 (should (equal (car opened) '("t2" :observe t)))
-                (execute-kbd-macro "ss")
+                (execute-kbd-macro "s")
+                (should (eq herdrel-agents--sort 'machine))
+                (should (string-match-p "s Machine" header-line-format))
+                (should (herdrel-agents--find-prop 'herdrel-agents-section "local"))
+                (execute-kbd-macro "s")
+                (should (eq herdrel-agents--sort 'priority))
+                (should (string-match-p "s Priority" header-line-format))
+                (execute-kbd-macro "s")
+                (should (eq herdrel-agents--sort 'group))
+                (should (equal (get-text-property (point) 'herdrel-address) "t2"))
                 (execute-kbd-macro (kbd "<tab>"))
                 (should (eq (current-buffer) home))
                 (should (equal (plist-get (harqin--at-point) :uid) "codex:demo"))
@@ -1570,6 +1645,18 @@
     (should (length= (harqin--history) 3))
     (setq harqin--filtered '(("codex:demo" "dev")))
     (should (length= (harqin--history) 2))))
+
+(ert-deftest harqin-test-live-terminal-fields ()
+  "Resolve a shell's foreground agent before its first Core status event."
+  (let* ((rec '(:address "t9" :state "live" :argv ["bash"] :cwd "/launch"
+                         :foreground (:argv ["/bin/kiro-cli" "chat"] :cwd "/work")
+                         :name "Session" :labels (:herdrel.name "Investigate")))
+         (harqin--live (list rec))
+         (row (car (harqin--history))))
+    (should (equal (plist-get row :agent) "kiro"))
+    (should (equal (plist-get row :cwd) "/work"))
+    (should (equal (harqin--title row) "Investigate"))
+    (should-not (harqin--live-agent '(:address "t10" :state "live" :argv ["bash"])))))
 
 (ert-deftest harqin-test-live-identity ()
   "Never infer a match from the workspace or a fork's source ID."

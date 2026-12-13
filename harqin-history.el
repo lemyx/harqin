@@ -9,6 +9,7 @@
 
 (require 'harqin-core)
 
+(declare-function harqin--sync-terminal-names "harqin-active" ())
 (declare-function harqin--active-refresh "harqin-active" ())
 (declare-function harqin--inherit-live-projects "harqin-dashboard" ())
 (declare-function harqin--next-session "harqin-dashboard" (count))
@@ -28,6 +29,7 @@
   (setq harqin--live (harqin--live-records))
   (when (and indexed (harqin--inherit-live-projects))
     (harqin--read-dashboard))
+  (harqin--sync-terminal-names)
   (harqin--render reset))
 
 (defun harqin--index-finished (home proc)

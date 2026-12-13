@@ -2,8 +2,8 @@
 
 ;; Author: lemyx
 ;; URL: https://github.com/lemyx/harqin
-;; Version: 0.1.0
-;; Package-Requires: ((emacs "30.1") (herdrel "0.1.0") (ghostel "0.64") (avy "0.5.0") (transient "0.7.0"))
+;; Version: 0.2.0
+;; Package-Requires: ((emacs "30.1") (herdrel "0.2.0") (ghostel "0.68.0") (avy "0.5.0") (transient "0.7.0"))
 ;; Keywords: tools, processes
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -31,6 +31,12 @@
 (defvar harqin--menu-keys nil
   "Native Herdrel menu keys displaced by Harqin.")
 
+(defun harqin--terminal-at-point-p ()
+  "Return non-nil in an attached terminal or on a terminal overview row."
+  (or (bound-and-true-p herdrel-vt--address)
+      (and (derived-mode-p 'herdrel-agents-mode)
+           (get-text-property (line-beginning-position) 'herdrel-address))))
+
 (defun harqin--menu-enable ()
   "Add the Harqin commands once and remember the native shortcuts."
   (unless harqin--menu-keys
@@ -42,6 +48,10 @@
     (transient-suffix-put 'herdrel-menu 'herdrel-next-attention :key "N")
     (transient-insert-suffix 'herdrel-menu 'herdrel-run
       '("a" "Start agent" harqin-start-agent-menu))
+    (transient-insert-suffix 'herdrel-menu 'herdrel-run-template
+      '("D" "Duplicate terminal" herdrel-duplicate :if harqin--terminal-at-point-p))
+    (transient-insert-suffix 'herdrel-menu 'herdrel-disconnect
+      '("e" "RPC events" herdrel-show-events))
     (transient-insert-suffix 'herdrel-menu 'herdrel-machines
       '("p" "Projects" harqin-project-menu))
     (transient-insert-suffix 'herdrel-menu 'herdrel-agents
@@ -52,7 +62,8 @@
 (defun harqin--menu-disable ()
   "Remove only Harqin's suffixes, preserving other menu extensions."
   (when harqin--menu-keys
-    (dolist (cmd '(harqin-start-agent-menu harqin-project-menu harqin-home harqin-view-terminal))
+    (dolist (cmd '(harqin-start-agent-menu harqin-project-menu harqin-home
+                   harqin-view-terminal herdrel-duplicate herdrel-show-events))
       (transient-remove-suffix 'herdrel-menu cmd))
     (dolist (pair harqin--menu-keys)
       (transient-suffix-put 'herdrel-menu (car pair) :key (cdr pair)))
@@ -68,7 +79,7 @@
 (defconst harqin--advice
   '((herdrel-agents--agent-p :before-until harqin--active-cli-p)
     (herdrel-agents--render :around harqin--active-decoration)
-    (herdrel-terminal-workspace :before-until harqin--active-project-name)))
+    (herdrel-terminal-group :before-until harqin--active-group)))
 
 (defun harqin--enable ()
   "Install the configured integrations."

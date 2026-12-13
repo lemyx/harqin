@@ -52,14 +52,14 @@
   (skip-unless (featurep 'meow))
   (ghostel-ensure-module)
   (save-window-excursion
-    (let ((buf (ghostel-make-terminal "*herdrel menu test*"))
-          ;; The keypad help popup waits for physical input in batch mode.
-          (meow-keypad-describe-keymap-function nil)
-          sent launched)
+    (let* (sent launched
+           (buf (ghostel-make-terminal "*herdrel menu test*"
+                                       :send (lambda (bytes) (push bytes sent))))
+           ;; The keypad help popup waits for physical input in batch mode.
+           (meow-keypad-describe-keymap-function nil))
       (unwind-protect
           (progn
             (switch-to-buffer buf)
-            (setq-local ghostel-pty-out-function (lambda (bytes) (push bytes sent)))
             (harqin-terminal-normal-state buf)
             (should (eq (lookup-key (alist-get 'leader meow-keymap-alist) "h")
                         'herdrel-menu))
@@ -87,6 +87,9 @@
               ((symbol-function 'herdrel-project-root) (lambda () "/tmp/project/"))
               ((symbol-function 'herdrel-create-terminal) (lambda (&rest args) args)))
       (dolist (binding '(("a" . harqin-start-agent-menu)
+                         ("K" . herdrel-project-run-agent)
+                         ("D" . herdrel-duplicate)
+                         ("e" . herdrel-show-events)
                          ("N" . herdrel-next-attention)
                          ("n" . herdrel-next)
                          ("M-p" . herdrel-prev)
@@ -114,11 +117,10 @@
   (skip-unless (featurep 'meow))
   (ghostel-ensure-module)
   (save-window-excursion
-    (let ((buf (ghostel-make-terminal "*herdrel cursor shape test*")))
+    (let ((buf (ghostel-make-terminal "*herdrel cursor shape test*" :send #'ignore)))
       (unwind-protect
           (progn
             (switch-to-buffer buf)
-            (setq-local ghostel-pty-out-function #'ignore)
             (harqin-terminal-normal-state buf)
             (should (equal cursor-type meow-cursor-type-normal))
             (execute-kbd-macro (kbd "i"))
@@ -137,12 +139,13 @@
   (skip-unless (featurep 'meow))
   (ghostel-ensure-module)
   (save-window-excursion
-    (let ((buf (ghostel-make-terminal "*herdrel input test*"))
-          sent)
+    (let* (sent files
+           (buf (ghostel-make-terminal "*herdrel input test*"
+                                       :send (lambda (bytes) (push bytes sent))
+                                       :send-files (lambda (paths) (push paths files)))))
       (unwind-protect
           (progn
             (switch-to-buffer buf)
-            (setq-local ghostel-pty-out-function (lambda (bytes) (push bytes sent)))
             (should (meow-insert-mode-p))
             (harqin-terminal-normal-state buf)
             (should (meow-normal-mode-p))
@@ -152,9 +155,13 @@
             (ghostel-send-string "x")
             (ghostel-send-key "return")
             (ghostel-paste-string "paste")
+            (ghostel--dnd-send-files '("/tmp/example"))
+            (should-not files)
             (should-not sent)
             (should (eq ghostel--input-mode 'emacs))
             (execute-kbd-macro (kbd "i a SPC h"))
+            (ghostel--dnd-send-files '("/tmp/example"))
+            (should (equal files '(("/tmp/example"))))
             (should (equal (apply #'concat (reverse sent)) "a h"))
             (execute-kbd-macro (kbd "<escape>"))
             (should (meow-normal-mode-p))
@@ -169,11 +176,11 @@
   (skip-unless (featurep 'meow))
   (ghostel-ensure-module)
   (save-window-excursion
-    (let ((buf (ghostel-make-terminal "*herdrel cursor test*" 10 60)))
+    (let ((buf (ghostel-make-terminal "*herdrel cursor test*" :size '(60 . 10)
+                                      :send #'ignore)))
       (unwind-protect
           (progn
             (switch-to-buffer buf)
-            (setq-local ghostel-pty-out-function #'ignore)
             (harqin-terminal-normal-state buf)
             ;; Simulate a delayed first frame with a status line below input.
             (ghostel-write-output "history\r\n> draft\r\nstatus\e[2;3H")
@@ -191,13 +198,60 @@
             (should buffer-read-only))
         (kill-buffer buf)))))
 
+(ert-deftest harqin-test-meow-bridge-replies-and-reattach ()
+  "Keep replies and observation isolated as the same buffer is reattached."
+  (skip-unless (featurep 'meow))
+  (ghostel-ensure-module)
+  (save-window-excursion
+    (let* (sent buf
+           (conn (herdrel-rpc-make-connection
+                  :name "harqin-bridge-test"
+                  :send-fn (lambda (frame)
+                             (let ((kind (aref frame 4)))
+                               (when (memq kind (list herdrel-frame-data
+                                                      herdrel-frame-automatic-input))
+                                 (push (cons kind (substring frame herdrel-frame-header-size))
+                                       sent)))))))
+      (setf (herdrel-rpc-hello-result conn) '(:features ["automatic_input"]))
+      (herdrel-transport-set-framed (herdrel-rpc--transport conn))
+      (unwind-protect
+          (cl-letf (((symbol-function 'herdrel-rpc-request)
+                     (lambda (_conn _method _params)
+                       '(:channel 42 :automatic_input t
+                         :terminal (:address "t7" :rows 12 :cols 60)))))
+            (setq buf (herdrel-vt-attach conn "t7"))
+            (switch-to-buffer buf)
+            (should (meow-normal-mode-p))
+            (should (equal (ghostel-terminal-size) '(60 . 12)))
+            (herdrel-vt--feed-vt-chunk "\e[6n")
+            (should (equal sent (list (cons herdrel-frame-automatic-input "\e[1;1R"))))
+            (should-not herdrel-vt--last-user-input-time)
+            (setq sent nil)
+            (let ((herdrel-vt--reply-buffer (get-buffer "*scratch*"))
+                  (harqin--scroll-buffer (get-buffer "*scratch*")))
+              (ghostel-send-string "blocked" t))
+            (should-not sent)
+            (herdrel-vt-attach conn "t7" :buffer buf :observe t)
+            (should buffer-read-only)
+            (should-not ghostel--pty-out-function)
+            (should-not ghostel--send-files-function)
+            (herdrel-vt--feed-vt-chunk "\e[6n")
+            (should-not sent)
+            (herdrel-vt-attach conn "t7" :buffer buf)
+            (ghostel-send-string "blocked" t)
+            (should-not sent)
+            (execute-kbd-macro (kbd "i z"))
+            (should (equal sent (list (cons herdrel-frame-data "z")))))
+        (when (buffer-live-p buf) (kill-buffer buf))
+        (jsonrpc-shutdown conn)))))
+
 (ert-deftest harqin-test-codex-normal-navigation ()
   "Exercise Meow and Ghostel on an isolated, in-memory Herdrel transport."
   (require 'herdrel)
   (skip-unless (featurep 'meow))
   (ghostel-ensure-module)
   (save-window-excursion
-    (let* ((buf (ghostel-make-terminal "*herdrel scroll test*" 19 92))
+    (let* ((buf (herdrel-vt--make-terminal "*herdrel scroll test*" 19 92))
            (sent nil)
            (herdrel--conn (herdrel-rpc-make-connection
                            :name "herdrel-scroll-test"
@@ -208,8 +262,7 @@
           (progn
             (switch-to-buffer buf)
             (setq-local herdrel-vt--address "t1" herdrel-vt--channel 7
-                        herdrel-vt--conn herdrel--conn
-                        ghostel-pty-out-function (herdrel-vt--make-user-input-fn))
+                        herdrel-vt--conn herdrel--conn)
             (puthash "t1" '(:state "live" :status (:app "codex")) records)
             (harqin-terminal-normal-state buf)
             (ghostel-write-output
@@ -262,13 +315,13 @@
   (skip-unless (featurep 'meow))
   (ghostel-ensure-module)
   (save-window-excursion
-    (let ((buf (ghostel-make-terminal "*herdrel local scroll test*" 12 60))
-          sent)
+    (let* (sent
+           (buf (ghostel-make-terminal "*herdrel local scroll test*" :size '(60 . 12)
+                                       :send (lambda (bytes) (push bytes sent)))))
       (unwind-protect
           (progn
             (switch-to-buffer buf)
             (should-not (memq 'harqin-normal-navigation-alist emulation-mode-map-alists))
-            (setq-local ghostel-pty-out-function (lambda (bytes) (push bytes sent)))
             (harqin-terminal-normal-state buf)
             (harqin-install-navigation)
             (should (= 1 (cl-count 'harqin-normal-navigation-alist emulation-mode-map-alists)))
@@ -302,11 +355,11 @@
   (skip-unless (featurep 'meow))
   (ghostel-ensure-module)
   (save-window-excursion
-    (let ((buf (ghostel-make-terminal "*harqin lifecycle test*")))
+    (let ((buf (ghostel-make-terminal "*harqin lifecycle test*" :send #'ignore)))
       (unwind-protect
           (progn
             (switch-to-buffer buf)
-            (setq-local herdrel-vt--address "t1" ghostel-pty-out-function #'ignore)
+            (setq-local herdrel-vt--address "t1")
             (harqin--meow-enable)
             (harqin--meow-enable)
             (should (meow-insert-mode-p))
@@ -316,7 +369,7 @@
             (harqin--meow-disable)
             (should-not (memq 'harqin-normal-navigation-alist emulation-mode-map-alists))
             (should-not (memq #'harqin-read-terminal meow-insert-exit-hook))
-            (should (eq ghostel-pty-out-function #'ignore))
+            (should (eq ghostel--pty-out-function #'ignore))
             (should (eq ghostel--input-mode 'semi-char)))
         (kill-buffer buf)
         (harqin--meow-enable)))))

@@ -42,9 +42,19 @@
     (ghostel-semi-char-mode)
     (setq-local cursor-type meow-cursor-type-insert)))
 
-(defun harqin-allow-input-p (_bytes)
-  "Allow Ghostel user input only in Meow insert state."
-  (or (not (bound-and-true-p meow-mode)) (meow-insert-mode-p)))
+(defvar harqin--scroll-buffer nil
+  "Buffer synchronously sending a native Codex scroll event.")
+
+(defun harqin-allow-input-p (input)
+  "Guard bridge INPUT, including file drops, while reading a terminal.
+Ghostel sends synchronous terminal replies and user input through the
+same callback.  Never let a reply in one terminal unlock another."
+  (and (not herdrel-vt--observe-p)
+       (or (not (bound-and-true-p meow-mode))
+           (meow-insert-mode-p)
+           (and (stringp input)
+                (or (eq herdrel-vt--reply-buffer (current-buffer))
+                    (eq harqin--scroll-buffer (current-buffer)))))))
 
 (defun harqin-focus-input (window)
   "Show the live terminal cursor when WINDOW enters this Herdrel buffer."
@@ -74,9 +84,8 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
              (let ((rec (herdrel-state-terminal herdrel--state herdrel-vt--address)))
                (and (equal (plist-get rec :state) "live")
                     (equal (harqin--cli-name rec) "codex"))))
-    ;; Use Herdrel's checked input path only for these native events.
-    ;; The normal-mode guard still blocks typing, Return and paste.
-    (let ((ghostel-pty-out-function (herdrel-vt--make-user-input-fn)))
+    ;; Let Ghostel encode these events and call its existing :send bridge.
+    (let ((harqin--scroll-buffer (current-buffer)))
       (pcase motion
         ('page-up   (ghostel--send-encoded "prior" "") t)
         ('page-down (ghostel--send-encoded "next" "") t)
@@ -176,15 +185,19 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
     (harqin-install-navigation)
     (dolist (hook harqin--terminal-hooks)
       (add-hook (car hook) (cdr hook) nil t)))
-  ;; Reconnection can replace the callback.  Guard user input on each
-  ;; attachment and leave automatic terminal replies alone.
-  (add-function :before-while (local 'ghostel-pty-out-function)
-                #'harqin-allow-input-p))
+  ;; Each attach can replace the :send and :send-files callbacks.  An
+  ;; observer has neither.  Installing a callback there would make Ghostel
+  ;; treat a read-only attachment as writable.
+  (dolist (slot '(ghostel--pty-out-function ghostel--send-files-function))
+    (when (symbol-value slot)
+      (add-function :before-while (local slot) #'harqin-allow-input-p))))
 
 (defun harqin--uninstall-terminal ()
   "Release the current terminal without detaching its Core stream."
   (when harqin--terminal-settings
-    (remove-function (local 'ghostel-pty-out-function) #'harqin-allow-input-p)
+    (dolist (slot '(ghostel--pty-out-function ghostel--send-files-function))
+      (when (symbol-value slot)
+        (remove-function (local slot) #'harqin-allow-input-p)))
     (remove-hook 'pre-redisplay-functions #'harqin-focus-input t)
     (dolist (hook harqin--terminal-hooks)
       (remove-hook (car hook) (cdr hook) t))

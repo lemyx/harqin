@@ -170,7 +170,7 @@ This does not hide existing sessions from the local history."
 
 (defun harqin--cli-name (rec)
   "Recognize local CLI launches before their first Core status report."
-  (let ((name (herdrel-agents--agent-name rec t)))
+  (let ((name (herdrel-terminal-field rec 'agent)))
     (seq-some
      (lambda (program)
        (when (stringp program)
@@ -178,11 +178,13 @@ This does not hide existing sessions from the local history."
            ("codex" "codex") ((or "agy" "antigravity") "agy")
            ((or "claude" "claude-code" "claude code") "claude")
            ((or "kiro" "kiro-cli") "kiro"))))
-     (list name (car (append (plist-get rec :argv) nil))))))
+     (list name (plist-get rec :template) (herdrel-terminal-field rec 'process)
+           (car (append (plist-get rec :argv) nil))))))
 
 (defun harqin--live-agent (rec)
   (or (harqin--cli-name rec)
-      (and (herdrel-agents--agent-p rec) (herdrel-agents--agent-name rec))))
+      (and (herdrel-agents--agent-p rec)
+           (or (plist-get rec :template) (herdrel-terminal-field rec 'agent)))))
 
 (defun harqin--live-records ()
   (when (and (featurep 'herdrel-ui) (herdrel-connected-p))
