@@ -857,15 +857,15 @@ def run(db, op, args):
         return acp_fork(*args)
     if op == "sync":
         return sync(db)
-    if op == "sync-home":
+    if op in ("sync-home", "owners"):
         from harqin_sessions import owner
-        result = sync(db)
+        result = sync(db) if op == "sync-home" else {}
         # Ownership is a snapshot for display only. Never persist a PID in history.
         result["owners"] = [
             [uid, pid] for uid, agent, sid in db.execute(
-                "SELECT uid,agent,sid FROM sessions WHERE native=1 OR agent='agy-desktop'")
+                "SELECT uid,agent,sid FROM sessions WHERE native=1 OR agent IN ('agy-desktop','codex')")
             if (pid := owner(agent, sid))]
-        return result
+        return result if op == "sync-home" else result["owners"]
     if op == "list":
         return listing(db, *args)
     if op == "question-options":

@@ -94,6 +94,10 @@ trusted, isolated environments.  Reconnecting never changes permissions."
 (defconst harqin--active-buffer "*Harqin Active*")
 (defvar-local harqin--active-home nil)
 (defvar-local harqin--owners nil)
+
+(defun harqin--owner-pid (row)
+  "Return the last observed local writer PID for ROW, if known."
+  (cadr (assoc (plist-get row :uid) harqin--owners)))
 (defvar-local harqin--live nil)
 (defvar-local harqin--rescan nil)
 (defvar-local harqin--total 0)

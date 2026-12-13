@@ -15,6 +15,7 @@
 (declare-function harqin--live-uid "harqin-dashboard" (rec agent &optional read-only))
 (declare-function harqin--next-session "harqin-dashboard" (count))
 (declare-function harqin--render "harqin-dashboard" (&optional reset preferred))
+(declare-function harqin-view "harqin-transcript" (&optional selected))
 
 ;;;; Index, search and history management
 
@@ -150,45 +151,180 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
                     (plist-get row :uid))
         (harqin--list)))))
 
+(defun harqin--refresh-usage ()
+  "Refresh writer PIDs and terminal matches without scanning conversation text."
+  (when harqin--process (user-error "Indexing sessions. Try again in a moment"))
+  (let ((owners (harqin--call "owners"))
+        (live (harqin--live-records)))
+    (unless (and (equal owners harqin--owners) (equal live harqin--live))
+      (setq harqin--owners owners harqin--live live)
+      (harqin--render))))
+
+(defun harqin--busy-entry (row)
+  "Return the local writer and any terminal displaying ROW, or nil if idle."
+  (let* ((uid (plist-get row :uid))
+         (temp (and (plist-get row :temporary) (plist-get row :live)))
+         (owner (harqin--owner-pid row))
+         (running (if temp
+                      (seq-find (lambda (rec) (harqin--same-terminal-p temp rec)) harqin--live)
+                    (seq-find (lambda (rec)
+                                (equal uid (harqin--live-uid rec (harqin--live-agent rec))))
+                              harqin--live)))
+         ;; A shared writer can serve several sessions. An exact resume
+         ;; command still identifies a display, not necessarily the writer.
+         (terminal (or running
+                       (and owner (seq-find (lambda (rec)
+                                              (equal uid (harqin--live-uid rec (harqin--live-agent rec) t)))
+                                            harqin--live))))
+         (local (and terminal (not (herdrel-address-machine (plist-get terminal :address)))))
+         (pid (or owner (and local (or (plist-get (plist-get terminal :foreground) :pid)
+                                       (plist-get terminal :pid))))))
+    (when (or terminal owner)
+      (list :row row :terminal terminal :pid pid
+            :status (if running "Running" "Locked")))))
+
+(defun harqin--same-terminal-p (old current)
+  "Reject a reused Core address if the terminal identity or PID changed."
+  (cl-every (lambda (field) (equal (plist-get old field) (plist-get current field)))
+            '(:address :identity :pid)))
+
+(defun harqin--delete-entry ()
+  "Return the busy entry currently selected in the transient."
+  (let ((scope (transient-scope 'harqin--delete-menu)))
+    (nth (plist-get scope :index) (plist-get scope :busy))))
+
+(defun harqin--delete-heading ()
+  (let* ((scope (transient-scope 'harqin--delete-menu))
+         (count (length (plist-get scope :busy)))
+         (entry (harqin--delete-entry))
+         (row (plist-get entry :row))
+         (addr (plist-get (plist-get entry :terminal) :address)))
+    (concat "Session in use"
+            (when (> count 1) (format "  %d/%d" (1+ (plist-get scope :index)) count))
+            "\n" (harqin--agent row) " · " (harqin--clean (harqin--title row) 48)
+            "\n" (plist-get entry :status)
+            (when-let* ((pid (plist-get entry :pid))) (format " · PID %d" pid))
+            (if addr (concat " · " addr) " · Outside Herdrel"))))
+
+(transient-define-suffix harqin--delete-cycle ()
+  "Cycle through the busy part of a frozen selection."
+  (interactive)
+  (let ((scope (transient-scope 'harqin--delete-menu)))
+    (setf (plist-get scope :index)
+          (mod (+ (plist-get scope :index) (if (equal (oref (transient-suffix-object) key) "p") -1 1))
+               (length (plist-get scope :busy))))))
+
+(defun harqin--describe-process (entry)
+  "Show metadata for ENTRY without exposing process arguments or environment."
+  (let* ((pid (plist-get entry :pid))
+         (attrs (and pid (process-attributes pid)))
+         (row (plist-get entry :row))
+         (address (plist-get (plist-get entry :terminal) :address)))
+    (when (and pid (not attrs)) (user-error "Process unavailable. Refresh with g"))
+    (with-help-window "*Harqin Process*"
+      (princ (format "%s · %s\n%s\n\n" (harqin--agent row) (plist-get entry :status)
+                     (harqin--clean (harqin--title row) 72)))
+      (princ (format "Terminal    %s\n" (or address "Outside Herdrel")))
+      (if attrs
+          (progn
+            (princ (format "Process     %s\nPID         %s\nParent PID  %s\n"
+                           (alist-get 'comm attrs) pid (alist-get 'ppid attrs)))
+            (when-let* ((start (alist-get 'start attrs)))
+              (princ (format "Started     %s\n" (format-time-string "%F %T" start))))
+            (when-let* ((tty (alist-get 'ttname attrs)) ((not (string-empty-p tty))))
+              (princ (format "TTY         %s\n" tty))))
+        (princ "Local process information unavailable.\n"))
+      (princ "\nOne process can hold multiple sessions. Close the session in its client,\nthen press g in Home to refresh."))))
+
+(transient-define-suffix harqin--delete-visit ()
+  "Inspect or switch to the original selection without launching an agent."
+  (interactive)
+  (let* ((entry (harqin--delete-entry))
+         (row (plist-get entry :row))
+         (terminal (plist-get entry :terminal))
+         (key (oref (transient-suffix-object) key)))
+    (harqin--refresh-usage)
+    (let* ((current (harqin--busy-entry row))
+           (now (plist-get current :terminal)))
+      (unless (and current (equal (plist-get entry :pid) (plist-get current :pid))
+                   (harqin--same-terminal-p terminal now))
+        (user-error "Session ownership changed. Refresh with g"))
+      (cond ((equal key "i") (harqin--describe-process entry))
+            (terminal (herdrel-open-terminal (plist-get terminal :address)))
+            (t (harqin-view row))))))
+
+(defun harqin--confirm-delete (rows marked)
+  "Confirm deletion of just ROWS.  Recheck usage after confirmation."
+  (when (yes-or-no-p
+         (format "Permanently delete %d %ssession(s) including Agent files? Cannot undo. "
+                 (length rows) (if marked "marked " "")))
+    (harqin--refresh-usage)
+    (let (pending results)
+      (dolist (row rows)
+        (let ((uid (plist-get row :uid)))
+          (if (harqin--busy-entry row)
+              (push (list :uid uid :status "skipped" :reason "Session in use") results)
+            (push uid pending))))
+      (when pending
+        (setq results (append results (harqin--call "delete-many" (vconcat pending)))))
+      (dolist (result results)
+        (when (equal (plist-get result :status) "deleted")
+          (remhash (plist-get result :uid) harqin--marks)))
+      (harqin--list)
+      (message "%s" (mapconcat
+                     (lambda (result)
+                       (let* ((uid (plist-get result :uid))
+                              (row (seq-find (lambda (r) (equal uid (plist-get r :uid))) rows)))
+                         (string-trim (format "%s · %s · %s %s" (harqin--agent row)
+                                              (harqin--clean (harqin--title row) 36)
+                                              (plist-get result :status)
+                                              (plist-get result :reason)))))
+                     results "\n")))))
+
+(defun harqin--delete-idle ()
+  "Ask for confirmation only for the original idle subset."
+  (interactive)
+  (let ((rows (plist-get (transient-scope 'harqin--delete-menu) :idle)))
+    (unless (and rows (seq-every-p (lambda (row) (gethash (plist-get row :uid) harqin--marks)) rows))
+      (user-error "Selection changed. Refresh with g"))
+    (harqin--confirm-delete rows t)))
+
+(transient-define-prefix harqin--delete-menu ()
+  "Explore busy sessions before attempting any deletion."
+  [:description harqin--delete-heading
+   ("s" (lambda () (if (plist-get (harqin--delete-entry) :terminal)
+                       "Switch to session" "Read transcript (outside Herdrel)"))
+    harqin--delete-visit)
+   ("i" "Inspect process" harqin--delete-visit)
+   ("n" "Next busy session" harqin--delete-cycle :transient t
+    :if (lambda () (cdr (plist-get (transient-scope) :busy))))
+   ("p" "Previous busy session" harqin--delete-cycle :transient t
+    :if (lambda () (cdr (plist-get (transient-scope) :busy))))
+   ("D" (lambda () (format "Delete idle marks only (%d)…" (length (plist-get (transient-scope) :idle))))
+    harqin--delete-idle :if (lambda () (plist-get (transient-scope) :idle)))
+   ("q" "Cancel" transient-quit-one)])
+
 (defun harqin-delete ()
-  "Permanently delete marked sessions or the current indexed session."
+  "Inspect busy sessions or confirm deletion of idle sessions."
   (interactive)
   (when harqin--project-focus (user-error "Select a project first"))
-  (when harqin--process (user-error "Indexing sessions. Try again in a moment"))
-  (let* ((marks (hash-table-keys harqin--marks))
-         (uids (or marks (list (plist-get (harqin--saved-row) :uid)))))
-    (when (yes-or-no-p
-           (format "Permanently delete %d %ssession(s) including Agent files? Cannot undo. "
-                   (length uids) (if marks "marked " "")))
-      (let ((busy (mapcar (lambda (rec)
-                            (harqin--live-uid rec (harqin--live-agent rec) t))
-                          (harqin--live-records)))
-            (labels (make-hash-table :test #'equal))
-            pending results)
-        (dolist (row harqin--rows)
-          (when (member (plist-get row :uid) uids)
-            (puthash (plist-get row :uid)
-                     (format "%s · %s" (harqin--agent row)
-                             (harqin--clean (harqin--title row) 36))
-                     labels)))
-        (dolist (uid uids)
-          (if (or (member uid busy) (assoc uid harqin--owners))
-              (push (list :uid uid :status "skipped"
-                          :reason "Session in use. Close the session and refresh with g") results)
-            (push uid pending)))
-        (when pending
-          (setq results (append results (harqin--call "delete-many" (vconcat pending)))))
-        (dolist (result results)
-          (when (equal (plist-get result :status) "deleted")
-            (remhash (plist-get result :uid) harqin--marks)))
-        (harqin--list)
-        (message "%s" (mapconcat
-                       (lambda (result)
-                         (let ((uid (plist-get result :uid)))
-                           (string-trim (format "%s · %s %s" (gethash uid labels uid)
-                                                (plist-get result :status)
-                                                (plist-get result :reason)))))
-                       results "\n"))))))
+  (let* ((marked (> (hash-table-count harqin--marks) 0))
+         (rows (if marked
+                   (seq-filter (lambda (r) (gethash (plist-get r :uid) harqin--marks)) harqin--rows)
+                 (list (harqin--at-point))))
+         busy idle)
+    (when (and marked (/= (length rows) (hash-table-count harqin--marks)))
+      (user-error "Selection changed. Refresh with g"))
+    (harqin--refresh-usage)
+    (dolist (row rows)
+      (if-let* ((entry (harqin--busy-entry row)))
+          (push entry busy)
+        (when (plist-get row :temporary) (user-error "Terminal closed. Refresh with g"))
+        (push row idle)))
+    (if busy
+        (transient-setup 'harqin--delete-menu nil nil
+                         :scope (list :busy (nreverse busy) :idle (nreverse idle) :index 0))
+      (harqin--confirm-delete (nreverse idle) marked))))
 
 (defun harqin-rename ()
   (interactive)
