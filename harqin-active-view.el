@@ -1,0 +1,299 @@
+;;; harqin-active-view.el --- Active terminal dashboard -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+;; Herdrel owns terminal state and urgency.  Only this dashboard consumes
+;; the ordered sections as a table with a separate, searchable project rail.
+
+;;; Code:
+
+(require 'harqin-dashboard)
+
+(defun harqin--active-row (rec)
+  "Build a dashboard row for REC.  Only use an exact History match for titles."
+  (let* ((addr (plist-get rec :address))
+         (agent (or (harqin--live-agent rec) (herdrel-terminal-field rec 'program) "Shell"))
+         (indexed (when (buffer-live-p harqin--active-home)
+                    (with-current-buffer harqin--active-home
+                      (when-let* ((uid (harqin--live-uid rec agent)))
+                        (seq-find (lambda (r) (equal uid (plist-get r :uid))) harqin--rows)))))
+         (state (herdrel-agents--canonical-status rec))
+         (title (or (herdrel--nonempty (herdrel-state-label rec "herdrel.name"))
+                    (and indexed (harqin--title indexed))
+                    (herdrel-terminal-display-name rec))))
+    (list :uid addr :live rec :agent agent :title title :state state
+          :project (or (herdrel-terminal-field rec 'group) "Ungrouped")
+          :cwd (or (herdrel-terminal-cwd rec) ""))))
+
+(defun harqin--active-label (id)
+  (pcase id
+    ('nil (if herdrel-agents--show-all "All terminals" "All agents"))
+    ('needs "Needs you")
+    (_ id)))
+
+(defun harqin--active-matches (row)
+  (or (string-empty-p harqin--query)
+      (string-search
+       (downcase harqin--query)
+       (downcase (string-join
+                  (list (plist-get row :uid) (plist-get row :agent) (harqin--agent row)
+                        (plist-get row :title) (plist-get row :project) (plist-get row :cwd)
+                        (herdrel-agents--section-label (plist-get row :state))) " ")))))
+
+(defun harqin--active-lines (model by-addr reveal)
+  "Flatten native MODEL into section and terminal rows from BY-ADDR.
+Keep children that need input visible.  REVEAL opens just the target path."
+  (let ((helpers (plist-get model :helpers))
+        (searching (not (string-empty-p harqin--query)))
+        lines)
+    (dolist (group (plist-get model :groups))
+      (let* ((id (plist-get group :id))
+             (members (plist-get group :members))
+             (section (not (eq herdrel-agents--sort 'priority)))
+             (folded (and section (not searching)
+                          (gethash id herdrel-agents--folded-sections herdrel-agents-fold)))
+             children)
+        (dolist (item members)
+          (let* ((addr (plist-get (car item) :address))
+                 (kids (seq-remove (lambda (h) (herdrel-terminal-pinned-p (car h)))
+                                   (gethash addr helpers)))
+                 (forced (or searching (seq-some (lambda (h) (equal (cadr h) "blocked")) kids)))
+                 (show-child (and reveal (seq-some (lambda (h) (equal (plist-get (car h) :address)
+                                                                       reveal)) kids))))
+            (when (or show-child (equal addr reveal))
+              (setq folded nil)
+              (puthash id nil herdrel-agents--folded-sections))
+            (when show-child (puthash addr nil herdrel-agents--helper-folds))
+            (let ((closed (and kids (not forced)
+                               (gethash addr herdrel-agents--helper-folds herdrel-agents-fold))))
+              (push (append (list :parent (and kids (not forced) addr)
+                                  :prefix (cond (closed (format "▸%d " (length kids)))
+                                                (kids "▾ ")))
+                            (gethash addr by-addr)) children)
+              (unless closed
+                (dolist (h kids)
+                  (push (append (list :prefix (nth 2 h))
+                                (gethash (plist-get (car h) :address) by-addr)) children))))))
+        (when section (push (list :section group :folded folded) lines))
+        (unless folded (setq lines (nconc children lines)))))
+    (nreverse lines)))
+
+(defun harqin--active-model (now reveal)
+  "Return rail counts and visible rows at NOW.  Unfold the path to REVEAL."
+  (let* ((all (and (herdrel-connected-p) herdrel--state
+                   (herdrel-state-terminals-list herdrel--state (not herdrel-agents--show-finished))))
+         (records (seq-filter (lambda (rec)
+                                (herdrel-agents--agent-p rec herdrel-agents--show-all
+                                                         herdrel-agents--show-finished)) all))
+         (rows (mapcar #'harqin--active-row records))
+         (by-addr (make-hash-table :test 'equal))
+         (counts (make-hash-table :test 'equal))
+         (needs 0) (total 0) names visible items)
+    (when-let* ((target (and reveal (seq-find (lambda (r) (equal (plist-get r :uid) reveal)) rows))))
+      (unless (harqin--active-matches target) (setq harqin--query ""))
+      (unless (or (equal harqin--project (plist-get target :project))
+                  (and (eq harqin--project 'needs) (equal (plist-get target :state) "blocked")))
+        (setq harqin--project nil)))
+    (dolist (row rows)
+      (when (harqin--active-matches row)
+        (let ((name (plist-get row :project))
+              (blocked (equal (plist-get row :state) "blocked")))
+          (cl-incf total)
+          (when blocked (cl-incf needs))
+          (unless (gethash name counts) (push name names))
+          (cl-incf (gethash name counts 0))
+          (when (or (null harqin--project) (equal name harqin--project)
+                    (and (eq harqin--project 'needs) blocked))
+            (puthash (plist-get row :uid) row by-addr)
+            (push (plist-get row :live) visible)))))
+    ;; Keep an empty selection explicit when a terminal exits during navigation.
+    (when (and (stringp harqin--project) (not (gethash harqin--project counts)))
+      (push harqin--project names))
+    (let ((model (herdrel-agents--build-groups
+                  (nreverse visible) now :grouping herdrel-agents--sort
+                  :include-all herdrel-agents--show-all
+                  :include-finished herdrel-agents--show-finished)))
+      (setq items (harqin--active-lines model by-addr reveal)))
+    (list :rows items
+          :rail (append (list (cons nil total) (cons 'needs needs))
+                        (mapcar (lambda (name) (cons name (gethash name counts 0)))
+                                (nreverse names))))))
+
+(defun harqin--active-columns (width left remote)
+  "Fit columns after LEFT in WIDTH.  Include a machine column for REMOTE."
+  (let* ((space (- width left)) (gap (if (display-graphic-p) 2 3))
+         (result nil) (col left))
+    (dolist (entry (list '(30 12 "STATUS") (list 64 (min 20 (/ space 5)) "PROJECT")
+                         (if remote '(88 12 "MACHINE") '(0 0 nil))
+                         '(50 8 "DURATION") '(40 6 "TERM")))
+      (when (and (nth 2 entry) (>= space (car entry)))
+        (push (list (nth 2 entry) col (cadr entry)) result)
+        (cl-incf col (+ gap (cadr entry)))))
+    (nreverse (cons (list "SESSION" col (- width col 2)) result))))
+
+(defun harqin--active-cells (columns &optional row now)
+  "Insert column titles or ROW, using NOW for status ages."
+  (let* ((rec (plist-get row :live)) (state (plist-get row :state))
+         (gap (if (display-graphic-p) 2 3)))
+    (pcase-dolist (`(,name ,col ,span) columns)
+      (unless (equal name (caar columns)) (harqin--divider col gap))
+      (cond
+       ((null row) (insert (propertize name 'face 'bold)))
+       ((equal name "STATUS")
+        (insert (propertize (concat (if (herdrel-terminal-pinned-p rec) "★ " "● ")
+                                    (herdrel-agents--section-label state))
+                            'face (herdrel-agents--section-face state))))
+       ((equal name "SESSION")
+        (insert (harqin--history-icon row))
+        (harqin--place (+ col 4))
+        (let ((addr (plist-get row :uid)))
+          (harqin--button
+           (harqin--clean (concat (plist-get row :prefix) (plist-get row :title)) (- span 4))
+           (lambda () (herdrel-open-terminal addr)) 'default
+           (string-join (list addr (plist-get row :project) (plist-get row :cwd)
+                              (plist-get row :title)) "\n")))
+        (harqin--place (1- harqin--width)))
+       (t
+        (insert (propertize
+                 (harqin--clean (pcase name
+                                  ("PROJECT" (plist-get row :project))
+                                  ("DURATION" (herdrel-agents--status-duration rec now))
+                                  ("MACHINE" (or (herdrel-terminal-field rec 'machine) "Local"))
+                                  ("TERM" (let ((address (plist-get row :uid)))
+                                            (if (assoc "MACHINE" columns)
+                                                (file-name-nondirectory address) address)))) span)
+                 'face 'shadow 'help-echo (plist-get row :uid))))))))
+
+(defun harqin--active-header ()
+  (harqin--header-line
+   (cond
+    (harqin--project-focus "  j/k Preview  RET Select  l Select  Esc Cancel")
+    (t (concat "  RET Open  o Observe  n New  N Duplicate  / Search"
+               (when harqin-enable-jump "  f Jump")
+               "  s " (capitalize (symbol-name herdrel-agents--sort))
+               "  ? Menu  TAB History  p Projects  z Fold  a "
+               (if herdrel-agents--show-all "Agents" "All") "  g Refresh")))))
+
+(defun harqin--active-render (&optional reset preferred)
+  "Redraw Active, following the terminal address through live reordering."
+  (let* ((inhibit-read-only t)
+         (harqin--active-groups (make-hash-table :test 'eq))
+         (now (float-time))
+         (width (window-body-width (get-buffer-window (current-buffer) t)))
+         (wide (>= width 96)) (left (if wide 31 2))
+         (selected (or preferred (unless reset (plist-get (harqin--at-point t) :uid))))
+         (section (unless reset (get-text-property (line-beginning-position) 'herdrel-agents-section)))
+         (header (unless reset (seq-position harqin--header-stops (point))))
+         (model (harqin--active-model now (unless reset preferred)))
+         (rows (plist-get model :rows))
+         (columns (harqin--active-columns
+                   width left (seq-some (lambda (r) (herdrel-address-machine (plist-get r :uid))) rows)))
+         (entries (plist-get model :rail))
+         (rail (and wide entries))
+         (needs (cdadr entries))
+         (total (if (buffer-live-p harqin--active-home)
+                    (buffer-local-value 'harqin--total harqin--active-home) 0))
+         first target project-point tabs)
+    (unless wide (setq harqin--project-focus nil))
+    (harqin--prune-marks rows)
+    (setq harqin--width width harqin--mark-image nil harqin--project-ids (mapcar #'car entries)
+          herdrel-agents--dirty nil header-line-format (harqin--active-header))
+    (erase-buffer)
+    (setq tabs (harqin--tabs total (and (herdrel-connected-p) (length (harqin--live-records)))))
+    (when herdrel-agents--show-finished (insert (propertize "   + Finished" 'face 'shadow)))
+    (when (> needs 0)
+      (insert "    ")
+      (harqin--button (format "Needs you  %d" needs) (lambda () (harqin--set-project 'needs))
+                      'herdrel-status-blocked))
+    (when (and harqin--project (not wide))
+      (insert "   " (harqin--clean (harqin--active-label harqin--project) 18)))
+    (unless (string-empty-p harqin--query)
+      (insert "   " (propertize (concat "/ " (harqin--clean harqin--query 26))
+                                'face 'font-lock-keyword-face)))
+    (insert "\n  " (harqin--tab-rule width) "\n  ")
+    (when wide (harqin--sidebar 'heading) (harqin--divider left))
+    (setq harqin--header-stops (list (point) tabs (point-min)))
+    (harqin--active-cells columns)
+    (insert "\n")
+    (while (or rail rows (not first))
+      (let* ((start (point)) (entry (pop rail)) (row (pop rows))
+             (group (plist-get row :section)))
+        (insert "  ")
+        (when (harqin--insert-rail start entry wide left (harqin--active-label (car entry)))
+          (setq project-point (+ start 2)))
+        (unless first (setq first (point)))
+        (cond
+         (group
+          (let ((id (plist-get group :id)))
+            (when (equal id section) (setq target (point)))
+            (put-text-property start (1+ start) 'hh-section-offset (- (point) start))
+            (insert (propertize (format "%s %s (%d)" (if (plist-get row :folded) "▸" "▾")
+                                        (harqin--clean (plist-get group :label) (- width left 10))
+                                        (length (plist-get group :members))) 'face 'bold))
+            (add-text-properties start (point)
+                                 (list 'herdrel-agents-section id
+                                       'herdrel-agents-target (plist-get group :target)))))
+         (row
+          (let ((beg (point)) (addr (plist-get row :uid)))
+            (when (equal addr selected) (setq target beg))
+            (harqin--row-anchor start row wide)
+            (harqin--active-cells columns row now)
+            (harqin--tint beg (point) (plist-get row :agent))
+            (add-text-properties start (point)
+                                 (list 'hh-row row 'herdrel-address (unless harqin--project-focus addr)
+                                       'herdrel-agents-parent (plist-get row :parent)))))
+         ((= first (point))
+          (insert (propertize (if (herdrel-connected-p)
+                                  "No matches.  p Projects   / Search   n New"
+                                "Core disconnected · g Reconnect") 'face 'shadow))))
+        (insert "\n")))
+    (goto-char (or project-point target (and header (nth header harqin--header-stops)) first))
+    (set-buffer-modified-p nil)
+    (harqin--update-selection)))
+
+(defun harqin--active-select (addr)
+  "Follow ADDR from History, retaining the previous selection when absent."
+  (setq harqin--project-focus nil)
+  (harqin--active-render nil (and addr (seq-some (lambda (r) (equal addr (plist-get r :address)))
+                                                (harqin--live-records))
+                                  addr)))
+
+(defun harqin-active-filter-group ()
+  "Select a displayed project or remote group.  Empty input clears the filter."
+  (interactive)
+  (let* ((names (mapcar #'harqin--active-label harqin--project-ids))
+         (choice (completing-read "Active project (empty for all): " names nil t)))
+    (harqin--set-project (and (not (string-empty-p choice))
+                              (nth (seq-position names choice #'equal) harqin--project-ids)))))
+
+(defun harqin-active-search (query)
+  "Filter live terminals by literal QUERY without changing History."
+  (interactive (list (read-string "Search Active: " harqin--query)))
+  (setq harqin--query (string-trim query) harqin--project-focus nil)
+  (harqin--render))
+
+(defun harqin-active-quit ()
+  "Clear search before quitting Active."
+  (interactive)
+  (if (string-empty-p harqin--query) (herdrel-ui-quit-window)
+    (harqin-active-search "")))
+
+(defun harqin--active-setup ()
+  "Install dashboard commands locally, leaving the native overview alone."
+  (harqin--setup-table)
+  (setq herdrel-agents--sort 'priority herdrel-agents--show-all nil)
+  (use-local-map
+   (define-keymap :parent herdrel-agents-mode-map
+     "TAB" #'harqin-show-history "<tab>" #'harqin-show-history
+     "z" #'herdrel-agents-toggle-fold "g" #'harqin--reconnect
+     "G" #'harqin-active-filter-group "p" #'harqin-active-filter-group
+     "n" #'harqin-new "/" #'harqin-active-search "q" #'harqin-active-quit
+     "j" #'harqin--next-session "k" #'harqin--previous-session
+     "h" #'harqin--focus-projects "<left>" #'harqin--focus-projects
+     "<remap> <meow-next>" #'harqin--next-session "<remap> <meow-prev>" #'harqin--previous-session
+     "<remap> <next-line>" #'harqin--next-session "<remap> <previous-line>" #'harqin--previous-session
+     "f" #'harqin-jump-session)))
+
+(provide 'harqin-active-view)
+;;; harqin-active-view.el ends here

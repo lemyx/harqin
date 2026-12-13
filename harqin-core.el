@@ -40,7 +40,7 @@ Enable Meow globally in your configuration.  Toggle Harqin to apply changes."
   :type 'boolean)
 
 (defcustom harqin-enable-jump t
-  "Offer Avy navigation for visible projects and sessions in History."
+  "Offer Avy navigation for visible projects, sessions and active terminals."
   :type 'boolean)
 
 (defcustom harqin-transcript-renderer 'auto

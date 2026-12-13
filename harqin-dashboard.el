@@ -81,11 +81,13 @@
   (interactive "p")
   (harqin--project-step (- count)))
 
+(declare-function harqin-active-filter-group "harqin-active-view" ())
+
 (defun harqin--focus-projects ()
   "Focus the project list, or use the project picker in narrow windows."
   (interactive)
   (if (< (or harqin--width 0) 96)
-      (call-interactively #'harqin--filter)
+      (call-interactively (if harqin--active-home #'harqin-active-filter-group #'harqin--filter))
     (unless harqin--project-focus
       (harqin--remember-session)
       (setq harqin--project-focus (list harqin--project))
@@ -108,7 +110,8 @@ Moving down from the header always enters the session list directly."
   (let ((destination (point))
         (step (if (< count 0) -1 1)))
     (while (and (/= count 0) (zerop (forward-line step)))
-      (when-let* ((offset (get-text-property (point) 'hh-offset)))
+      (when-let* ((offset (or (get-text-property (point) 'hh-offset)
+                            (get-text-property (point) 'hh-section-offset))))
         (setq destination (+ (point) offset)
               count (- count step))))
     (goto-char destination)
@@ -690,7 +693,15 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
     (put-text-property (- (point) (if wide 1 2)) (point) 'display harqin--mark-image))
   (put-text-property start (1+ start) 'hh-offset (- (point) start)))
 
+(declare-function harqin--active-render "harqin-active-view" (&optional reset preferred))
+
 (defun harqin--render (&optional reset preferred)
+  "Redraw the current dashboard, optionally selecting PREFERRED."
+  (if harqin--active-home
+      (harqin--active-render reset preferred)
+    (harqin--render-history reset preferred)))
+
+(defun harqin--render-history (&optional reset preferred)
   "Draw one buffer.  The project rail never takes over an editing window."
   (let* ((inhibit-read-only t)
          (previous (unless reset (harqin--at-point t)))

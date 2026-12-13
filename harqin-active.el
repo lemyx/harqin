@@ -13,24 +13,45 @@
 
 (declare-function harqin--active-project-name "harqin-dashboard" (rec))
 (declare-function harqin--focus-sessions "harqin-dashboard" ())
-(declare-function harqin--header-line "harqin-dashboard" (hints))
 (declare-function harqin--render "harqin-dashboard" (&optional reset preferred))
-(declare-function harqin--tab-rule "harqin-dashboard" (width))
-(declare-function harqin--tabs "harqin-dashboard" (history active))
-(declare-function harqin--tint "harqin-dashboard" (beg end agent))
 (declare-function harqin--terminal-project "harqin-dashboard" (rec))
 (declare-function harqin-home "harqin-dashboard" ())
 
 ;;;; Active · native Herdrel overview in a dedicated buffer
 
+(defun harqin--history-target (addr)
+  "Return the unique History UID for ADDR, relaxing only hiding filters."
+  (when-let* ((rec (seq-find (lambda (r) (equal (plist-get r :address) addr)) harqin--live))
+              (uid (harqin--live-uid rec (harqin--live-agent rec)))
+              ((seq-some (lambda (r)
+                           (and (not (eq rec r))
+                                (equal uid (harqin--live-uid r (harqin--live-agent r)))))
+                         harqin--live)))
+    (setq addr nil))
+  (when addr
+    (let* ((find-row (lambda ()
+                       (seq-find (lambda (row)
+                                   (equal addr (plist-get (plist-get row :live) :address)))
+                                 (harqin--history))))
+           (row (funcall find-row)))
+      (when (and (not row) (not (string-empty-p harqin--query))
+                 (seq-some (lambda (r) (equal (plist-get r :address) addr)) harqin--live))
+        (setq harqin--query "")
+        (harqin--read-dashboard)
+        (setq row (funcall find-row)))
+      (when row
+        (when (and harqin--project (not (equal harqin--project (harqin--row-project row))))
+          (setq harqin--project nil))
+        (plist-get row :uid)))))
+
 (defun harqin-show-history ()
   (interactive)
   (when harqin--active-home
     (if (buffer-live-p harqin--active-home)
-        (progn
+        (let ((addr (plist-get (harqin--active-record) :address)))
           (switch-to-buffer harqin--active-home)
           (setq harqin--live (harqin--live-records))
-          (harqin--render)
+          (harqin--render nil (and addr (harqin--history-target addr)))
           (harqin-refresh))
       (harqin-home))))
 
@@ -90,16 +111,10 @@ All other calls, including duplication, see the native Core group."
     (or (gethash rec harqin--active-groups)
         (puthash rec (harqin--active-project-name rec) harqin--active-groups)))))
 
-(defun harqin-active-filter-group ()
-  "Filter Active by the names displayed there.  Empty input clears the filter."
-  (interactive)
-  (let* ((harqin--active-groups (make-hash-table :test 'eq))
-         (records (herdrel-state-terminals-list herdrel--state
-                                               (not herdrel-agents--show-finished)))
-         (names (delete-dups (delq nil (mapcar #'herdrel-terminal-group records)))))
-    (herdrel-agents-filter-group
-     (completing-read "Filter project or remote group (empty for all): "
-                      (cons "" names) nil t))))
+(declare-function harqin--active-setup "harqin-active-view" ())
+(declare-function harqin--active-select "harqin-active-view" (addr))
+(declare-function harqin--history "harqin-dashboard" ())
+(declare-function harqin--live-uid "harqin-dashboard" (rec agent &optional read-only))
 
 (defun harqin-terminal-buffer-name (address rec)
   "Format ADDRESS and REC with the local topic in Herdrel's group field.
@@ -127,41 +142,8 @@ return nil to retain the native name.  Never change the Core group."
              herdrel--buffers)))
 
 (defun harqin--active-decoration (render)
-  "Add tabs and colors only to the dashboard instance of the native overview."
-  (if (not harqin--active-home) (funcall render)
-    (let ((inhibit-read-only t)
-          (width (window-body-width (get-buffer-window (current-buffer))))
-          (total (if (buffer-live-p harqin--active-home)
-                     (buffer-local-value 'harqin--total harqin--active-home) 0)))
-      ;; Exclude our tab strip from the native renderer's line-number fallback.
-      (when-let* ((end (get-text-property (point-min) 'hh-tab-end)))
-        (delete-region (point-min) end))
-      ;; Sections, row columns and tooltips all request the group field.
-      (let ((harqin--active-groups (make-hash-table :test 'eq)))
-        (funcall render))
-      (setq header-line-format
-            (harqin--header-line
-             (concat "  TAB History  RET Open  o Observe  z Fold  s "
-                     (pcase herdrel-agents--sort
-                       ('group "Group") ('machine "Machine") (_ "Priority"))
-                     "  n New  N Duplicate  p Pin  a "
-                     (if herdrel-agents--show-all "Agents" "All") "  ? Menu")))
-      (save-excursion
-        (goto-char (point-min))
-        (while (not (eobp))
-          (when-let* ((addr (get-text-property (point) 'herdrel-address))
-                      (rec (herdrel-state-terminal herdrel--state addr)))
-            (harqin--tint (point) (line-end-position) (harqin--cli-name rec)))
-          (forward-line 1)))
-      (let ((pos (point)))
-        (goto-char (point-min))
-        (harqin--tabs total (and (herdrel-connected-p) (length (harqin--live-records))))
-        (insert "\n  " (harqin--tab-rule width) "\n")
-        (unless (herdrel-connected-p)
-          (insert "  Core disconnected · g Reconnect\n"))
-        (put-text-property (point-min) (1+ (point-min)) 'hh-tab-end (point))
-        (goto-char (+ (point) (- pos (point-min)))))
-      (set-buffer-modified-p nil))))
+  "Use the dashboard only in Harqin's own buffer."
+  (if harqin--active-home (harqin--render) (funcall render)))
 
 (defun harqin--reconnect ()
   (interactive)
@@ -169,32 +151,22 @@ return nil to retain the native name.  Never change the Core group."
   (herdrel-agents--render))
 
 (defun harqin-show-active ()
-  "Open the native agents overview grouped by History project."
+  "Open the Active dashboard and follow the selected live session."
   (interactive)
   (unless harqin--active-home
-    (require 'herdrel)
+    (require 'harqin-active-view)
     (herdrel-ensure-connected)
     (when harqin--project-focus (harqin--focus-sessions))
     (let ((home (current-buffer))
           (addr (plist-get (plist-get (harqin--at-point t) :live) :address)))
       (switch-to-buffer (get-buffer-create harqin--active-buffer))
-      (unless (derived-mode-p 'herdrel-agents-mode)
+      (unless (and (derived-mode-p 'herdrel-agents-mode) harqin--highlight)
         (herdrel-agents-mode)
-        (setq-local line-spacing 0.4)
-        (setq herdrel-agents--show-all nil
-              herdrel-agents--sort 'group)
-        (use-local-map
-         (define-keymap :parent herdrel-agents-mode-map
-           "TAB" #'harqin-show-history "<tab>" #'harqin-show-history
-           "z" #'herdrel-agents-toggle-fold "g" #'harqin--reconnect
-           "G" #'harqin-active-filter-group
-           "n" #'harqin-new)))
+        (harqin--active-setup))
       (setq harqin--active-home home)
       ;; Replace the upstream timer for *herdrel-agents*, keeping its cleanup hook.
       (harqin--active-timer t)
-      (herdrel-agents--render)
-      (when-let* ((pos (and addr (herdrel-agents--find-prop 'herdrel-address addr))))
-        (goto-char pos)))))
+      (harqin--active-select addr))))
 
 (defun harqin-toggle-tab ()
   (interactive)
