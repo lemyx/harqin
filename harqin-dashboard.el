@@ -231,11 +231,33 @@ Moving down from the header always enters the session list directly."
                 (setq harqin--project-focus nil)
                 (harqin--render))))))))))
 
+(declare-function meow--get-leader-keymap "meow-util" ())
+(defvar meow-keypad-start-keys)
+
+(defun harqin--project-menu-hint ()
+  "Describe the Projects transient in the current Home keymaps, if it fits."
+  (when-let* ((suffix (ignore-errors (transient-get-suffix 'herdrel-menu 'harqin-project-menu)))
+              (key (plist-get (cdr suffix) :key))
+              (prefix
+               (or (when-let* (((eq (key-binding " ") 'meow-keypad))
+                               ((fboundp 'meow--get-leader-keymap))
+                               (map (meow--get-leader-keymap))
+                               (leader (where-is-internal 'herdrel-menu (list map) t))
+                               ((length= leader 1))
+                               ((not (alist-get (aref leader 0) meow-keypad-start-keys))))
+                     (vconcat " " leader))
+                   (where-is-internal 'herdrel-menu nil t)))
+              (hint (concat (key-description prefix) " " key))
+              ;; Keep the heading inside the sidebar's 24 text columns.
+              ((<= (string-width hint) 12)))
+    hint))
+
 (defun harqin--sidebar (entry)
   (pcase entry
     ('heading
-     (insert (propertize "PROJECTS" 'face 'bold)
-             (propertize "  [p]" 'face 'shadow)))
+     (insert (propertize "PROJECTS" 'face 'bold))
+     (when-let* ((hint (harqin--project-menu-hint)))
+       (insert (propertize (format "  [%s]" hint) 'face 'shadow))))
     ((or 'pinned 'recent)
      (insert (propertize (if (eq entry 'pinned) "PINNED" "RECENT") 'face '(bold shadow))))
     (_

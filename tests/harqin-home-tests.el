@@ -1999,6 +1999,18 @@
             (should (equal rules (if (display-graphic-p) gui tty))))
           (forward-line 1))))))
 
+(ert-deftest harqin-test-project-menu-hint ()
+  "Use the available menu binding without changing the project picker."
+  (with-temp-buffer
+    (harqin-home-mode)
+    (harqin-test-menu-mode 1)
+    (should (eq (key-binding "p") 'harqin--filter))
+    (should (eq (key-binding "P") 'harqin-project-move))
+    (when (featurep 'meow)
+      (should (equal (harqin--project-menu-hint) "SPC h p")))
+    (cl-letf (((symbol-function 'meow--get-leader-keymap) #'ignore))
+      (should (equal (harqin--project-menu-hint) "C-c t p")))))
+
 (ert-deftest harqin-test-history-table-headings-and-divider ()
   "Keep the divider on every line, even when only the sidebar has entries."
   (with-temp-buffer
@@ -2015,7 +2027,11 @@
         (harqin--set-project "inbox")
         (harqin--focus-projects))
       (goto-char (point-min))
-      (should (search-forward "PROJECTS  [p]" nil t))
+      (should (search-forward "PROJECTS" nil t))
+      (when (featurep 'meow)
+        (should (looking-at-p (regexp-quote "  [SPC h p]"))))
+      (should-not (search-forward "[p]" (line-end-position) t))
+      (should-not (search-forward "[+]" (line-end-position) t))
       (should-not (search-forward "[h]" (line-end-position) t))
       (should-not (search-forward "[J/K]" (line-end-position) t))
       (beginning-of-line)
