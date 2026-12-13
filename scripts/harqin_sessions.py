@@ -115,6 +115,10 @@ def acp_fork(agent, sid, cwd, binary):
     return _acp_session(agent, sid, cwd, binary)
 
 
+class NoSessionDelete(ValueError):
+    """The ACP handshake succeeded without a session/delete capability."""
+
+
 def acp_delete(agent, sid, guard):
     """Use only an advertised native delete operation, without loading a session."""
     binary = {"agy": "agy", "kiro": "kiro-cli"}[agent]
@@ -154,7 +158,7 @@ def _acp_session(agent, sid, cwd, binary, delete_guard=None):
         caps = init.get("agentCapabilities", {}).get("sessionCapabilities", {})
         if delete_guard is not None:
             if not isinstance(caps.get("delete"), dict):
-                raise ValueError("CLI does not advertise ACP session deletion")
+                raise NoSessionDelete("CLI does not advertise ACP session deletion")
             with delete_guard():
                 result = request(2, "session/delete", {"sessionId": sid})
                 if not isinstance(result, dict) or result.get("deleted") is False:

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -759,8 +760,108 @@ def codex_delete(sid, stamp):
             for path in paths for suffix in ("", ".zst")]
 
 
+def agy_file_id(info):
+    """Identify a file version without treating reads as content changes."""
+    return (info.st_dev, info.st_ino, info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def agy_log_snapshot(logs):
+    """Inventory only the generated transcript streams, never uploads or scratch."""
+    paths = []
+    for stem in ("transcript", "transcript_full"):
+        path = logs / (stem + ".jsonl")
+        if os.path.lexists(path):
+            paths.append(path)
+        folder = logs / "chunks" / stem
+        if (logs / "chunks").is_symlink() or folder.is_symlink():
+            raise ValueError("Unsafe Antigravity log directory")
+        if folder.exists():
+            for chunk in folder.iterdir():
+                if not re.fullmatch(r"[0-9]{8}\.jsonl", chunk.name):
+                    raise ValueError("Unrecognized Antigravity transcript chunk")
+                paths.append(chunk)
+    snapshot = {}
+    for path in paths:
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or path.resolve(strict=True) != path or not os.access(path.parent, os.W_OK)):
+            raise ValueError("Unsafe Antigravity transcript")
+        snapshot[path] = agy_file_id(info)
+    return snapshot
+
+
+def agy_clean(sid, stamp):
+    """Delete exactly one idle CLI conversation, then remove its unchanged logs."""
+    from harqin_sessions import lock_owner
+    if len(sid) != 36 or str(uuid.UUID(sid)) != sid:
+        raise ValueError("Antigravity clean requires a full conversation UUID")
+    transcript_path, metadata, lock = delete_sources("agy", sid, stamp)
+    root = metadata.parent.parent
+    sidecars = [Path(str(metadata) + suffix) for suffix in ("-wal", "-shm", "-journal")]
+    sidecars.append(root / "annotations" / (sid + ".pbtxt"))
+    for path in sidecars:
+        if os.path.lexists(path) and (path.resolve(strict=True) != path or not path.is_file()
+                                      or path.stat().st_nlink != 1 or path.stat().st_uid != os.getuid()):
+            raise ValueError("Unsafe Antigravity metadata")
+    with reader(metadata) as src:
+        if src.execute("SELECT DISTINCT cascade_id FROM trajectory_meta").fetchall() != [(sid,)]:
+            raise ValueError("Antigravity conversation ID mismatch")
+    logs = transcript_path.parent
+    files = agy_log_snapshot(logs)
+    db_stat = metadata.stat()
+    lock_stat = lock.stat()
+
+    def clean(flag):
+        try:
+            return subprocess.run(["agy", "conversations", "clean", flag, sid], cwd=HOME,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True, timeout=15)
+        except subprocess.TimeoutExpired as exc:
+            raise DeleteFailure("Antigravity timed out. Check native storage") from exc
+
+    def matches(output):
+        # Refuse multi-conversation cleanups (including related sessions).
+        return (output.startswith("Matched 1 conversation(s) to delete ")
+                and re.findall(r"(?m)^[ \t]*([0-9a-f-]{36})[ \t]", output) == [sid])
+
+    preview = clean("--dry-run")
+    if (preview.returncode or not matches(preview.stdout)
+            or "Dry run only" not in preview.stdout):
+        raise ValueError("Antigravity could not preview exactly one idle conversation")
+    delete_sources("agy", sid, stamp)
+    if (not os.path.samestat(db_stat, metadata.stat()) or not os.path.samestat(lock_stat, lock.stat())
+            or agy_log_snapshot(logs) != files or lock_owner([lock])):
+        raise ValueError("Antigravity conversation changed or in use. Refresh first")
+    # agy takes the presence flock itself. Holding it here would block clean.
+    result = clean("--yes")
+    if (result.returncode or not matches(result.stdout)
+            or not re.search(r"(?m)^Deleted 1 conversation\(s\)", result.stdout)
+            or any(os.path.lexists(p) for p in [metadata, lock, *sidecars])):
+        raise DeleteFailure("Antigravity cleanup unconfirmed. Logs and Harqin entry retained")
+    # Some versions leave the transcript, full transcript and their chunks.
+    # Recheck all survivors before unlinking anything, with the indexed file last.
+    try:
+        remaining = agy_log_snapshot(logs)
+        if any(files.get(p) != info for p, info in remaining.items()):
+            raise DeleteFailure("Antigravity logs changed. Harqin entry retained")
+        for path in sorted(remaining, key=lambda p: p == transcript_path):
+            fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if (os.path.lexists(metadata) or os.path.lexists(lock)
+                        or agy_file_id(os.stat(path.name, dir_fd=fd, follow_symlinks=False)) != files[path]):
+                    raise DeleteFailure("Antigravity session changed. Check native storage")
+                os.unlink(path.name, dir_fd=fd)
+            finally:
+                os.close(fd)
+        if agy_log_snapshot(logs):
+            raise DeleteFailure("Antigravity logs remain. Harqin entry retained")
+    except (OSError, ValueError) as exc:
+        raise DeleteFailure("Check remaining Antigravity logs. Harqin entry retained") from exc
+    return transcript_path, metadata
+
+
 def delete_acp_session(agent, sid, stamp):
-    from harqin_sessions import acp_delete, kiro_owner, owner
+    from harqin_sessions import NoSessionDelete, acp_delete, kiro_owner, owner
     transcript_path, metadata, lock = delete_sources(agent, sid, stamp)
 
     @contextlib.contextmanager
@@ -780,7 +881,12 @@ def delete_acp_session(agent, sid, stamp):
                 raise ValueError("Cannot verify session lock")
             yield
 
-    acp_delete(agent, sid, guard)
+    try:
+        acp_delete(agent, sid, guard)
+    except NoSessionDelete:
+        if agent != "agy":
+            raise
+        return agy_clean(sid, stamp)
     return transcript_path, metadata
 
 
