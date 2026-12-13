@@ -6,7 +6,7 @@
 
 - **「处理 Harqin #42」**：读取 Issue 和最新讨论，确认验收条件，在独立工作目录中完成修改和验证。
 - **「继续 Harqin #42」**：先看上次进度、已有改动、PR 评审和 CI 结果，沿用原分支补齐未完成项。
-- **发布范围**由维护者指定。已授权的操作直接完成。未授权的评论、推送或开 PR 留在本地，给出可用的草稿。公开留言和标签本身不授予执行或发布权限。
+- **发布范围**由维护者指定。已授权的操作直接完成。未授权的评论、推送或开 PR 留在本地，给出可用的草稿。普通公开留言和标签本身不授予执行或发布权限。
 
 先核对仓库、工作目录和已有任务。需要完整交付时，维护者可直接说「处理 Harqin #42，允许在原 Issue 汇报、推送任务分支并创建或更新 PR」。以下用 #42 举例，也可通过 GitHub 网页或 API 获取同样的信息。
 
@@ -20,6 +20,15 @@ gh pr list --repo lemyx/harqin --state all --search '42 in:title,body'
 ```
 
 查看 Issue 的关联记录和分支，搜索结果可能漏掉未在标题或正文中引用编号的 PR。若任务已关闭、已取消或有其他 Agent 正在处理，先说明现状，避免重复开工。把需求整理成可验证的清单。若缺少会改变实现方向的信息，说明具体阻塞和需要维护者决定的事项。
+
+## Issue 命令
+
+维护者说「已回复 #42」时，重读最新讨论，按 [Slash Commands v1](docs/slash-commands.md) 处理。用可信检出的 `python3 scripts/harqin_commands.py 42` 预览。核对维护者本人新发的独立命令，在本机授权范围内用 `--claim 评论ID` 领取，按返回的 `action` 执行。普通讨论只更新需求，不触发开发。没有可领取的命令时不要重放历史操作。
+
+- `/review`、`/plan` 只讨论。`/implement` 和 `/fix` 只在本机开发、测试和提交。`/pr` 单独授权发布本轮已报告且通过测试的提交。发布前核对 HEAD、最新指令和停止请求。
+- 执行中在阶段切换时检查 `/stop`。停妥再领取停止指令。`/resume` 只解除暂停。`/retry` 不得重试发布。
+- 需要登记的任务完成后运行 `python3 scripts/harqin_commands.py 42 --finish 任务ID done`，失败或中止时把结果换为 `failed` 或 `stopped`。查询和暂停、解除暂停无需登记。
+- 在授权范围内用 `harqin-agent[bot]` 回复和创建草稿 PR。无法确认 App 身份时保留草稿，不代用维护者账号。
 
 ## 隔离开发
 
@@ -39,6 +48,7 @@ cd ../harqin-issue-42
 
 | 涉及的行为 | 从这里开始 |
 | --- | --- |
+| GitHub Issue 指令、领取和去重 | `scripts/harqin_commands.py`、`tests/test_harqin_commands.py` |
 | 包入口、全局模式、设置与路径 | `harqin.el`、`harqin-core.el` |
 | 首页、历史、实时终端、项目 | `harqin-dashboard.el`、`harqin-history.el`、`harqin-active.el`、`harqin-project.el` |
 | 启动与继续会话、终端按键 | `harqin-agent.el`、`harqin-meow.el` |
@@ -71,4 +81,6 @@ Harqin #42 · 待审核 / 受阻 / 仅本地完成（选一项）
 下一步：需要谁做什么，或如何复验
 ```
 
-若评审要求修改，在原分支补充实现和测试，更新原 PR 和 Issue。每轮结束后，若发现可复用的流程改进，提出一条具体建议。维护者确认后再写入本文件，单次任务细节留在对应 Issue。
+若评审要求修改，经确认在原分支补充实现和测试，获发布授权后更新原 PR 和 Issue。合并后核实 PR、Issue 和远端 main。维护者要求同步时，在干净的本地 main 上执行 `git fetch origin` 和 `git merge --ff-only origin/main`，遇到分叉先报告。保留任务 worktree，不自动重启 Emacs。
+
+每轮结束后，若发现可复用的流程改进，提出一条具体建议。维护者确认后再写入本文件，单次任务细节留在对应 Issue。

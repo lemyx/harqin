@@ -196,5 +196,8 @@ Herdrel 终端在普通模式下用 =M-v= / =C-v= 翻页，=k= / =C-p= 和 =j= /
 在安装好依赖和 Ghostel 原生模块后运行 =make test=。有图形环境时再运行 =make test-gui=。
 测试使用临时 HOME。详见 [[file:CONTRIBUTING.md][Issue 协作与本机测试流程]] 和 [[file:.github/COMPATIBILITY.md][依赖兼容性检查]]。
 
+维护者可在 GitHub Issue 下用 =/review= 讨论需求，用 =/implement= 本地开发，用 =/pr= 授权发布。
+目前需手动提醒本机 Agent 读取评论，详见 [[file:docs/slash-commands.md][Issue 命令协议]]。
+
 Harqin 代码使用 [[file:LICENSE][GPL-3.0-or-later]]。四个 Agent 图标来自 [[https://github.com/lobehub/lobe-icons][Lobe Icons]]
 （@lobehub/icons-static-svg 1.107.0），单独保留 [[file:icons/LICENSE][MIT 许可]]。
