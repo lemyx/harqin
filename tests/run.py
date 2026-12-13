@@ -24,7 +24,10 @@ def main():
                    XDG_DATA_HOME=home + "/data", XDG_CACHE_HOME=home + "/cache",
                    XDG_CONFIG_HOME=home + "/config", CODEX_HOME=home + "/.codex",
                    CLAUDE_CONFIG_DIR=home + "/.claude")
-        emacs = [env.get("EMACS", "emacs"), "-Q"]
+        # package-initialize can prepend an installed Harqin ahead of -L .
+        # Use ELPA only for dependencies in all three Emacs processes.
+        emacs = [env.get("EMACS", "emacs"), "-Q", "--eval",
+                 "(progn (require 'package) (setq package-load-list '((harqin nil) all)))"]
 
         def run(command):
             subprocess.run(command, cwd=work, env=env, check=True)
