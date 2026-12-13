@@ -55,7 +55,7 @@ git diff --cached
 git commit -m "Fix history scrolling after jumping to the oldest session"
 ```
 
-确认可以发布后，用 `git push -u origin HEAD` 推送任务分支。用 `harqin-agent[bot]` 创建或更新关联草稿 PR 并回报，避免使用个人账号代发。PR 中注明 `Closes #42`、验收结果、测试和剩余限制。将实际 PR 链接和提交哈希写回原 Issue。维护者审核合并后确认远端状态。按维护者安排更新本机使用的开发副本。
+确认可以发布后，用 `git push -u origin HEAD` 推送任务分支。用 `harqin-agent[bot]` 创建或更新关联草稿 PR 并回报，避免使用个人账号代发。PR 中注明 `Closes #42`、验收结果、测试和剩余限制。除 `/pr --draft` 外，等待本轮 CI 全部通过后自动标记 Ready for review。保留的草稿可用 `/ready` 提交审核。将实际 PR 链接、提交哈希和 CI 结果写回原 Issue。维护者审核合并后确认远端状态。按维护者安排更新本机使用的开发副本。
 
 ## 5. 以后启用监听时
 

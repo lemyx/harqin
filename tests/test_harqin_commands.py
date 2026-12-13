@@ -224,3 +224,117 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(invoke("--claim", "3")["action"], "/plan")
             self.assertEqual(invoke("--finish", "3", "done")["result"], "done")
             self.assertEqual(read.call_count, 3)
+
+    def test_review_commands_and_draft_option(self):
+        for body in ("/pr --draft", "/pr --draft " + SHA, "/ready", "/ready " + SHA, "/pr"):
+            preview = self.run_command([(1, body)])
+            self.assertEqual(preview["push"], body.startswith("/pr"))
+            self.assertEqual(preview["review"], "draft" if "--draft" in body else "after-ci")
+        for body in ("/pr --draft  " + SHA, "/ready --draft", "/pr " + SHA + " --draft",
+                     "/pr --draft --draft", "/ready abc", "/pr --force"):
+            with self.assertRaises(ValueError):
+                self.run_command([(1, body)])
+        self.run_command([(1, "/ready")], 1)
+        self.run_command(finish=(1, "failed"))
+        with self.assertRaises(ValueError):
+            self.run_command([(2, "/retry")], 2)
+
+    def test_only_live_authorization_can_promote(self):
+        body = "/pr " + SHA
+        self.run_command([(1, body)], 1)
+        with patch.object(commands, "state_path", return_value=self.path), patch.object(
+                commands, "snapshot") as snapshot:
+            snapshot.return_value = [(1, body), (2, "/status")]
+            commands.check_authorization(42, 1, SHA, "token")
+            with self.assertRaises(ValueError):
+                commands.check_authorization(42, 1, "b" * 40, "token")
+            for items in ([], [(1, "/ready")], [(1, body), (2, "/stop")]):
+                snapshot.return_value = items
+                with self.assertRaises(ValueError):
+                    commands.check_authorization(42, 1, SHA, "token")
+            self.run_command(finish=(1, "done"))
+            snapshot.return_value = [(1, body)]
+            with self.assertRaises(ValueError):
+                commands.check_authorization(42, 1, SHA, "token")
+            snapshot.return_value = [(2, "/pr --draft")]
+            self.run_command(snapshot.return_value, 2)
+            with self.assertRaises(ValueError):
+                commands.check_authorization(42, 2, SHA, "token")
+
+
+class ReadyForReview(unittest.TestCase):
+    def setUp(self):
+        self.github = commands.github
+        self.checks = []
+        for event in ("push", "pull_request"):
+            for variant in ("pinned", "upstream"):
+                run = dict(event=event, workflow={"name": "Harqin compatibility"})
+                suite = dict(app={"slug": "github-actions"}, workflowRun=run)
+                self.checks.append({"__typename": "CheckRun", "checkSuite": suite,
+                                    "name": "Emacs / Herdrel " + variant,
+                                    "status": "COMPLETED", "conclusion": "SUCCESS"})
+        contexts = dict(pageInfo={"hasNextPage": False}, nodes=self.checks)
+        self.rollup = dict(state="SUCCESS", contexts=contexts)
+        self.pr = dict(id="node", state="OPEN", isDraft=True, headRefOid=SHA, baseRefName="main",
+                       headRefName="fix/42-example", autoMergeRequest=None,
+                       headRepository={"nameWithOwner": commands.REPO},
+                       author={"__typename": "Bot", "login": self.github.SLUG},
+                       commits={"nodes": [{"commit": {"oid": SHA, "statusCheckRollup": self.rollup}}]})
+
+    def test_incomplete_or_failed_checks(self):
+        check = self.github.ci_state
+        self.assertEqual(check(self.rollup), "success")
+        self.assertEqual(check(None), "pending")
+        with patch.dict(self.rollup, state="PENDING"):
+            self.assertEqual(check(self.rollup), "pending")
+        with patch.dict(self.checks[0], status="IN_PROGRESS"):
+            self.assertEqual(check(self.rollup), "pending")
+        for result in ("FAILURE", "CANCELLED", "SKIPPED", "TIMED_OUT"):
+            with patch.dict(self.checks[0], conclusion=result):
+                self.assertEqual(check(self.rollup), "failed")
+        self.checks.pop()
+        self.assertEqual(check(self.rollup), "pending")
+        self.rollup["contexts"]["pageInfo"]["hasNextPage"] = True
+        with self.assertRaises(ValueError):
+            check(self.rollup)
+
+    def test_wrong_target_or_changed_head(self):
+        data = {"repository": {"pullRequest": self.pr}}
+        with patch.object(self.github, "graphql", return_value=data):
+            for change in (dict(headRefOid="b" * 40), dict(headRefName="fix/420-other"),
+                           dict(author={"__typename": "User", "login": self.github.SLUG}),
+                           dict(headRepository={"nameWithOwner": "sample/other"}),
+                           dict(state="CLOSED"), dict(baseRefName="other"),
+                           dict(autoMergeRequest={"enabledAt": "t"})):
+                with patch.dict(self.pr, change), self.assertRaises(ValueError):
+                    self.github.inspect_pr("token", 42, 77, SHA)
+
+    def test_wait_recheck_then_mark_ready_once(self):
+        pending = {"repository": {"pullRequest": dict(self.pr, commits={
+            "nodes": [{"commit": {"oid": SHA, "statusCheckRollup": None}}]})}}
+        passed = {"repository": {"pullRequest": self.pr}}
+        updated = {"pullRequest": dict(id="node", isDraft=False, headRefOid=SHA)}
+        ready = {"markPullRequestReadyForReview": updated}
+        with patch.object(self.github, "access") as access, patch.object(
+                self.github, "graphql", side_effect=[pending, passed, passed, ready]) as query, patch.object(
+                self.github.time, "sleep") as sleep:
+            guards = []
+            result = self.github.promote(42, 77, SHA, guards.append)
+            self.assertFalse(result["draft"])
+            self.assertEqual(len(guards), 3)
+            self.assertEqual(access.call_args_list, [call("read"), call("write")])
+            sleep.assert_called_once_with(15)
+            self.assertEqual(query.call_args.args[1], self.github.READY)
+
+    def test_failure_timeout_or_new_head_never_marks_ready(self):
+        success = dict(ci="success", draft=True, id="node", sha=SHA)
+        for results in ([dict(success, ci="failed")], [success, dict(success, ci="pending")],
+                        [success, dict(success, sha="different")], [dict(success, ci="pending")]):
+            times = [0, 901] if results[0]["ci"] == "pending" else [0, 1]
+            with patch.object(self.github, "access"), patch.object(
+                    self.github, "inspect_pr", side_effect=results), patch.object(
+                    self.github.time, "monotonic", side_effect=times), patch.object(
+                    self.github, "graphql") as query:
+                with self.assertRaises(ValueError):
+                    self.github.promote(42, 77, SHA, lambda token: None)
+                query.assert_not_called()
