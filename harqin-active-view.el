@@ -180,7 +180,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
               (harqin--header-line "  m Mark  u Unmark  U Clear  * All  ? Actions  TAB History")))
      (t
       (harqin--header-line
-       (concat "  RET Open  o Observe  n New  N Duplicate  / Search"
+       (concat "  RET Open  o Observe  R Rename  n New  N Duplicate  / Search"
                (when harqin-enable-jump "  f Jump")
                "  s " (capitalize (symbol-name herdrel-agents--sort))
                "  ? Menu  TAB History  m Mark  p Projects  z Fold  a "
@@ -293,6 +293,38 @@ Keep children that need input visible.  REVEAL opens just the target path."
 (defun harqin--active-markable-p (row)
   (equal (plist-get (plist-get row :live) :state) "live"))
 
+(defun harqin-active-rename ()
+  "Set the current terminal's task name, or clear it to restore automatic naming.
+Do not edit History aliases or include other marked terminals."
+  (interactive)
+  (let* ((row (harqin--at-point))
+         (rec (plist-get row :live))
+         (addr (plist-get row :uid))
+         (core herdrel--core-id)
+         (created (plist-get rec :created_ms))
+         (pid (plist-get rec :pid))
+         (old (or (herdrel-state-label rec "herdrel.name") "")))
+    (unless (and harqin--active-home (harqin--active-markable-p row))
+      (user-error "Select a live terminal"))
+    (let ((name (string-trim
+                 (read-string (format "Task %s (empty resets) · " addr)
+                              (if (string-empty-p old) (plist-get row :title) old)))))
+      (when (string-match-p "[[:cntrl:]]" name)
+        (user-error "Use a single line for the task name"))
+      ;; While the minibuffer was open, the list may have reordered or the
+      ;; address may have been reused.  Never resolve the target by point again.
+      (let ((current (and (herdrel-connected-p) herdrel--state
+                          (herdrel-state-terminal herdrel--state addr))))
+        (unless (and (equal core herdrel--core-id)
+                     (equal (plist-get current :state) "live")
+                     (equal created (plist-get current :created_ms))
+                     (equal pid (plist-get current :pid))
+                     (equal old (or (herdrel-state-label current "herdrel.name") "")))
+          (user-error "Terminal changed or exited. Refresh with g and try again")))
+      (unless (equal old name)
+        (herdrel-rename-terminal addr name))
+      (message "Task %s · %s" addr (if (string-empty-p name) "Automatic title" name)))))
+
 (defun harqin-active-mark (&optional clear)
   "Mark a live terminal or CLEAR its mark, then advance."
   (interactive)
@@ -383,6 +415,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
     ("u" "Mark unread" harqin-active-unread)]
    ["At point"
     ("o" "Observe" herdrel-agents-observe)
+    ("R" "Rename task" harqin-active-rename)
     ("m" "Set Core group" herdrel-set-group)
     ("N" "Duplicate" herdrel-duplicate)
     ("H" "Herdrel menu" herdrel-agents-menu)]]
@@ -393,6 +426,10 @@ Keep children that need input visible.  REVEAL opens just the target path."
   "Install dashboard commands locally, leaving the native overview alone."
   (harqin--setup-table)
   (setq herdrel-agents--sort 'priority herdrel-agents--show-all nil)
+  (harqin--active-bind-keys))
+
+(defun harqin--active-bind-keys ()
+  "Install or refresh the Active map without resetting filters and marks."
   (use-local-map
    (define-keymap :parent herdrel-agents-mode-map
      "TAB" #'harqin-show-history "<tab>" #'harqin-show-history
@@ -403,6 +440,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
      "h" #'harqin--focus-projects "<left>" #'harqin--focus-projects
      "<remap> <meow-next>" #'harqin--next-session "<remap> <meow-prev>" #'harqin--previous-session
      "<remap> <next-line>" #'harqin--next-session "<remap> <previous-line>" #'harqin--previous-session
+     "R" #'harqin-active-rename "r" #'harqin-active-rename
      "m" #'harqin-active-mark "u" #'harqin-active-unmark
      "*" #'harqin-active-mark-all "U" #'harqin-unmark-all
      "?" #'harqin-active-menu "f" #'harqin-jump-session)))
