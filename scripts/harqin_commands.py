@@ -18,6 +18,7 @@ REPO = github.REPO
 API = "https://api.github.com/repos/" + REPO
 COMMANDS = {
     "/help": "列出命令和权限",
+    "/ask [问题]": "只读回答问题，省略问题时回答维护者上一条普通留言",
     "/review": "评审需求，列出风险和待确认项",
     "/plan": "整理方案和验收清单",
     "/implement [codex|claude|kiro|agy]": "按确认的方案在本机开发、测试和提交",
@@ -33,7 +34,7 @@ COMMANDS = {
     "/fix": "在原分支本地修复已确认的评审意见并测试",
 }
 USAGE = {key.split()[0]: key for key in COMMANDS}
-QUERIES = {"/help", "/status", "/ci"}
+QUERIES = {"/help", "/status", "/ci", "/ask"}
 
 
 def parse(body):
@@ -41,6 +42,8 @@ def parse(body):
     line = body.strip("\r\n").rstrip(" \t")
     if not line.startswith("/"):
         return None
+    if re.match(r"/ask(?:$| |\r?\n)", line):
+        return "/ask"
     command, _, arg = line.partition(" ")
     if command in USAGE:
         if not arg:
@@ -72,7 +75,7 @@ def requests_for(number):
     return snapshot(number, lambda path: fetch(API + path))
 
 
-def snapshot(number, get):
+def discussion(number, get):
     """Read a complete, ordered snapshot from the public repository."""
     repo = get("")
     owner = repo["owner"]
@@ -90,17 +93,37 @@ def snapshot(number, get):
     if (len(ids) != issue["comments"] or ids != sorted(set(ids))
             or any(item["issue_url"] != url for item in comments)):
         raise ValueError("Comment history changed or incomplete. Read the issue again")
-    requests = []
+    original = []
     for item in comments:
         user = item.get("user") or {}
         if (user.get("type") != "User" or user.get("id") != owner["id"]
                 or item.get("performed_via_github_app")
                 or not item.get("created_at") or item["created_at"] != item["updated_at"]):
             continue
-        body = item.get("body") or ""
-        if body.lstrip("\r\n").startswith("/"):
-            requests.append((item["id"], body))
-    return requests
+        original.append(item)
+    return issue, original, comments
+
+
+def candidates(original):
+    return [(item["id"], item["body"]) for item in original
+            if (item.get("body") or "").lstrip("\r\n").startswith("/")]
+
+
+def question_for(original, cid):
+    """Resolve an /ask against previously verified owner comments only."""
+    previous = None
+    for item in original:
+        text = (item.get("body") or "").strip()
+        if item["id"] == cid:
+            question = text[len("/ask"):].strip()
+            return (cid, question) if question else previous
+        if item["id"] < cid and text and not text.startswith("/"):
+            previous = (item["id"], text)
+    return None
+
+
+def snapshot(number, get):
+    return candidates(discussion(number, get)[1])
 
 
 def state_path():
@@ -148,6 +171,8 @@ def dispatch(number, requests, path, claim=None, finish=None):
             action = job
         if verb == "/resume" and not paused:
             raise ValueError("Issue is not paused")
+        if verb == "/ask" and paused:
+            raise ValueError("任务已暂停，请先用 /resume 解除暂停")
         if verb not in QUERIES | {"/stop", "/resume"} and (paused or result == "running"):
             raise ValueError("Issue paused or busy. Check /status")
         report.update(comment_id=cid, command=command, action=action,

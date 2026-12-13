@@ -54,9 +54,9 @@ def sign():
 
 
 @contextmanager
-def access(pulls=None):
-    """Always request Issues read. Request PR access only when inspecting or promoting."""
-    permissions = {"issues": "read"}
+def access(pulls=None, *, comment=False):
+    """Scope writes to explicit comment or PR operations."""
+    permissions = {"issues": "write" if comment else "read"}
     if pulls in ("read", "write"):
         permissions["pull_requests"] = pulls
     signed = sign()

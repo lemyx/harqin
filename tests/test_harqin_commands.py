@@ -28,6 +28,13 @@ class Grammar(unittest.TestCase):
         for verb in ("/pr", "/ci", "/test"):
             self.assertEqual(commands.parse(verb + " " + SHA), verb + " " + SHA)
 
+    def test_ask_canonicalizes_only_the_command(self):
+        for body in ("/ask", "/ask 为什么？", "/ask\n为什么？\n第二问", "/ask\r\n/pr"):
+            self.assertEqual(commands.parse(body), "/ask")
+        for body in ("/asking", "/ask-me", "/ASK text", "/ask\tquestion", "/plan\n/ask"):
+            with self.assertRaises(ValueError):
+                commands.parse(body)
+
     def test_discussion_is_inert(self):
         for body in ("ok", "@agent /pr", "> /pr", "`/pr`", "    /pr", "\t/pr",
                      "~~~\n/pr\n~~~", "example\n/pr", "／pr", ""):
@@ -160,6 +167,15 @@ class Dispatch(unittest.TestCase):
         self.run_command(finish=(2, "done"))
         self.assertEqual(self.run_command(items[:1])["state"], "idle")
         self.assertEqual(self.run_command(issue=43)["last_id"], 0)
+
+    def test_ask_keeps_the_previous_job_and_never_stores_question_text(self):
+        self.run_command([(1, "/plan")], 1)
+        self.run_command(finish=(1, "failed"))
+        task = self.run_command([(2, "/ask example-question")], 2)
+        self.assertEqual((task["action"], task["job"], task["result"]), ("/ask", "/plan", "failed"))
+        self.assertNotIn("example-question", str(task))
+        self.assertNotIn(b"example-question", self.path.read_bytes())
+        self.assertEqual(self.run_command([(3, "/retry")], 3)["action"], "/plan")
 
     def test_racing_claims(self):
         def claim(_):
