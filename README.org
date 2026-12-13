@@ -212,7 +212,13 @@ History 的 STATUS 列用终端图标表示已匹配的 Herdr 终端（Running�
   Harqin 用 =agy conversations clean --dry-run= 检查完整会话 ID，仅在预览精确匹配
   一条空闲会话时调用原生清理命令。确认原生记录已删除后，Harqin 清理该会话残留的
   =transcript.jsonl= 、 =transcript_full.jsonl= 和对应的数字分片。保留上传的附件、
-  工作文件和已有备份。此流程不适用于带星号的 Antigravity Desktop 会话。
+  工作文件和已有备份。
+- Antigravity Desktop（图标带星号）需要打开支持 ConversationService 的本机桌面应用。
+  按 =D= 时，确认框会列出 Desktop 会话数。确认后，桌面应用将永久删除会话目录中的
+  *所有文件，包括上传副本和 scratch 文件* 。请先将需要保留的文件移出会话目录。
+  Harqin 核对本机服务、会话 ID、索引版本、占用锁和空闲状态后，调用 =DeleteConversation= 。
+  只有桌面应用确认查无该会话、会话目录和原始数据库等文件均已移除，才会清理 Harqin 索引。
+  服务不可用或状态不明时会保留索引。请检查桌面应用后按 =g= 刷新。
 - Kiro v3 独立目录会话需要 CLI 声明支持 ACP =session/delete= ，且能核对原始文件并独占会话锁。
 
 其他来源、运行中或无法确认安全的会话会跳过。若会话已在其他客户端关闭，按 =g= 刷新后再试。

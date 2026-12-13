@@ -741,6 +741,24 @@
           (should (equal (sort (hash-table-keys harqin--marks) #'string<)
                          '("claude:other" "codex:demo" "kiro:busy"))))))))
 
+(ert-deftest harqin-test-desktop-confirm ()
+  "Desktop deletion needs an explicit warning even in a mixed batch."
+  (with-temp-buffer
+    (harqin-home-mode)
+    (let ((rows (list harqin-test-row '(:uid "agy-desktop:test" :agent "agy-desktop")))
+          prompt confirm calls)
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (text) (setq prompt text) confirm))
+                ((symbol-function 'harqin--refresh-usage) #'ignore)
+                ((symbol-function 'harqin--busy-entry) #'ignore)
+                ((symbol-function 'harqin--list) #'ignore)
+                ((symbol-function 'harqin--call) (lambda (&rest args) (push args calls) nil)))
+        (harqin--confirm-delete rows t)
+        (should (string-match-p "2 marked.*1 Desktop.*uploads, scratch" prompt))
+        (should-not calls)
+        (setq confirm t)
+        (harqin--confirm-delete rows t)
+        (should (equal calls '(("delete-many" ["agy-desktop:test" "codex:demo"] "desktop-files"))))))))
+
 (ert-deftest harqin-test-batch-archive ()
   "Archive and unarchive only the marks, retaining them on cancel or error."
   (save-window-excursion
