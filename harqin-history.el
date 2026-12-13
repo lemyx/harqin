@@ -163,10 +163,18 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
       (let ((busy (mapcar (lambda (rec)
                             (harqin--live-uid rec (harqin--live-agent rec) t))
                           (harqin--live-records)))
+            (labels (make-hash-table :test #'equal))
             pending results)
+        (dolist (row harqin--rows)
+          (when (member (plist-get row :uid) uids)
+            (puthash (plist-get row :uid)
+                     (format "%s · %s" (harqin--agent row)
+                             (harqin--clean (harqin--title row) 36))
+                     labels)))
         (dolist (uid uids)
           (if (or (member uid busy) (assoc uid harqin--owners))
-              (push (list :uid uid :status "skipped" :reason "Session in use") results)
+              (push (list :uid uid :status "skipped"
+                          :reason "Session in use. Close the session and refresh with g") results)
             (push uid pending)))
         (when pending
           (setq results (append results (harqin--call "delete-many" (vconcat pending)))))
@@ -176,9 +184,10 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
         (harqin--list)
         (message "%s" (mapconcat
                        (lambda (result)
-                         (string-trim (format "%s · %s %s" (plist-get result :uid)
-                                              (plist-get result :status)
-                                              (plist-get result :reason))))
+                         (let ((uid (plist-get result :uid)))
+                           (string-trim (format "%s · %s %s" (gethash uid labels uid)
+                                                (plist-get result :status)
+                                                (plist-get result :reason)))))
                        results "\n"))))))
 
 (defun harqin-rename ()

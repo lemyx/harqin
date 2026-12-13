@@ -262,6 +262,111 @@ print(json.dumps({'id':2,'result':{}}), flush=True)
         self.assertEqual([r["uid"] for r in self.call("list")], ["codex:" + SID])
         self.assertFalse(self.call("dashboard", "")["assignments"])
 
+    def codex_delete_fixture(self, archived=False):
+        # A test must never resolve the user's real Codex executable.
+        cli = self.root / "codex"
+        cli.write_text("""#!/usr/bin/env python3
+import os, sqlite3, sys
+from pathlib import Path
+root = Path(os.environ['CODEX_HOME'])
+case = os.getenv('CASE')
+if sys.argv[1:] == ['delete', '--help']:
+    print('unsupported' if case == 'old' else 'codex delete --force')
+    sys.exit()
+assert sys.argv[1:3] == ['delete', '--force'] and len(sys.argv) == 4
+sid = sys.argv[3]
+(root / 'called').write_text(sid)
+if case == 'reject':
+    sys.exit(1)
+with sqlite3.connect(root / 'state_5.sqlite') as db:
+    path, = db.execute('SELECT rollout_path FROM threads WHERE id=?', (sid,)).fetchone()
+    if case != 'residual':
+        Path(path).unlink()
+    if case != 'indexed':
+        db.execute('DELETE FROM threads WHERE id=?', (sid,))
+""")
+        cli.chmod(0o700)
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
+        self.native = self.root / ".codex"
+        if archived:
+            target = self.native / "archived_sessions" / self.codex.name
+            target.parent.mkdir()
+            self.codex = self.codex.rename(target)
+        rows = [json.loads(line) for line in self.codex.read_text().splitlines()]
+        rows[0]["payload"].update(id=SID, thread_source="user")
+        self.write(self.codex, rows)
+        with sqlite3.connect(self.native / "state_5.sqlite") as src:
+            src.execute("CREATE TABLE threads(id,rollout_path,thread_source,source,archived)")
+            src.execute("INSERT INTO threads VALUES(?,?,'user','cli',?)",
+                        (SID, str(self.codex), int(archived)))
+        self.call("sync")
+        return "codex:" + SID
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_codex_native_delete(self):
+        uid = self.codex_delete_fixture()
+        self.call("project-assign", uid, "inbox")
+        result = self.call("delete-many", [uid, "codex:missing", uid])
+        self.assertEqual([r["status"] for r in result], ["deleted", "skipped"])
+        self.assertEqual((self.native / "called").read_text(), SID)
+        self.assertFalse(self.codex.exists())
+        self.call("sync")
+        self.assertFalse(self.call("list"))
+        self.assertFalse(self.call("dashboard", "")["assignments"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_codex_delete_archived_and_locked(self):
+        import fcntl
+        uid = self.codex_delete_fixture(archived=True)
+        lock = self.write(f".codex/thread-writer-locks/{SID}.lock", [])
+        with lock.open("r+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+            self.assertFalse((self.native / "called").exists())
+        self.assertEqual(self.call("delete-many", [uid])[0]["status"], "deleted")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_codex_delete_validation(self):
+        uid = self.codex_delete_fixture()
+        self.env["CASE"] = "old"
+        self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+        del self.env["CASE"]
+        with self.codex.open("a") as out:
+            out.write("{}\n")
+        self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+        self.call("sync")
+        with sqlite3.connect(self.native / "state_5.sqlite") as src:
+            src.execute("UPDATE threads SET rollout_path='elsewhere'")
+        self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+        self.assertTrue(self.codex.exists())
+        self.assertFalse((self.native / "called").exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_codex_delete_rejects_shared_and_unverified_rollouts(self):
+        uid = self.codex_delete_fixture()
+        with sqlite3.connect(self.native / "state_5.sqlite") as src:
+            src.execute("INSERT INTO threads VALUES('other',?,'user','cli',0)", (str(self.codex),))
+        self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+        with sqlite3.connect(self.native / "state_5.sqlite") as src:
+            src.execute("DELETE FROM threads WHERE id='other'")
+        self.codex.write_text(self.codex.read_text().replace(SID, "different"))
+        self.call("sync")
+        self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+        self.assertFalse((self.native / "called").exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux session locks")
+    def test_codex_delete_requires_native_confirmation(self):
+        uid = self.codex_delete_fixture()
+        original = self.codex.read_bytes()
+        for case in ("reject", "indexed", "residual"):
+            with self.subTest(case=case):
+                self.env["CASE"] = case
+                self.assertEqual(self.call("delete-many", [uid])[0]["status"], "failed")
+                self.assertTrue(self.call("get", uid))
+                if case == "indexed":
+                    self.codex.write_bytes(original)
+                    self.call("sync")
+
     def test_archive_many(self):
         self.write(".claude/projects/test/project.jsonl", [
             {"type": "user", "message": {"content": "question"}}])
