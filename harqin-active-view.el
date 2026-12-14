@@ -299,12 +299,15 @@ Keep children that need input visible.  REVEAL opens just the target path."
 
 (defun harqin-active-rename ()
   "Set the current terminal's task name, or clear it to restore automatic naming.
-Do not edit History aliases or include other marked terminals."
+Also update the local alias for an exact History match.  Ignore marks."
   (interactive)
   (let* ((row (harqin--at-point))
          (rec (plist-get row :live))
          (addr (plist-get row :uid))
+         (uid (plist-get row :history-uid))
+         (home harqin--active-home)
          (core herdrel--core-id)
+         (identity (plist-get rec :identity))
          (created (plist-get rec :created_ms))
          (pid (plist-get rec :pid))
          (old (or (herdrel-state-label rec "herdrel.name") "")))
@@ -312,7 +315,7 @@ Do not edit History aliases or include other marked terminals."
       (user-error "Select a live terminal"))
     (let ((name (string-trim
                  (read-string (format "Task %s (empty resets) · " addr)
-                              (if (string-empty-p old) (plist-get row :title) old)))))
+                              (if (or uid (string-empty-p old)) (plist-get row :title) old)))))
       (when (string-match-p "[[:cntrl:]]" name)
         (user-error "Use a single line for the task name"))
       ;; While the minibuffer was open, the list may have reordered or the
@@ -321,12 +324,24 @@ Do not edit History aliases or include other marked terminals."
                           (herdrel-state-terminal herdrel--state addr))))
         (unless (and (equal core herdrel--core-id)
                      (equal (plist-get current :state) "live")
+                     (equal identity (plist-get current :identity))
                      (equal created (plist-get current :created_ms))
                      (equal pid (plist-get current :pid))
                      (equal old (or (herdrel-state-label current "herdrel.name") "")))
-          (user-error "Terminal changed or exited. Refresh with g and try again")))
+          (user-error "Terminal changed or exited. Refresh with g and try again"))
+        (when uid
+          (let ((now (harqin--active-row current)))
+            (unless (and (eq home harqin--active-home)
+                         (equal uid (plist-get now :history-uid))
+                         (equal (plist-get row :alias) (plist-get now :alias)))
+              (user-error "Session changed. Refresh with g and try again")))))
       (unless (equal old name)
         (herdrel-rename-terminal addr name))
+      (when (and uid (not (equal name (or (plist-get row :alias) ""))))
+        (with-current-buffer home
+          (harqin--call "alias" name uid)
+          (harqin--list))
+        (harqin--active-refresh))
       (message "Task %s · %s" addr (if (string-empty-p name) "Automatic title" name)))))
 
 (defun harqin-active-mark (&optional clear)
