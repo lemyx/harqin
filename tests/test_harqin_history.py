@@ -31,6 +31,23 @@ class History(unittest.TestCase):
             {"type": "response_item", "payload": {"type": "message", "role": "assistant",
               "content": [{"type": "output_text", "text": "验证结束"}]}}])
 
+    def test_pending_alias(self):
+        uid = "codex:" + SID
+        self.call("pending-alias", "first", "本地名称")
+        self.call("pending-alias", "second", "Other")
+        self.call("pending-alias", "second", "")
+        self.assertIsNone(self.call("inherit-alias", "first", uid))
+        self.assertEqual(self.call("dashboard")["pending_aliases"], [["first", "本地名称"]])
+        self.assertEqual(self.call("list"), [])
+        self.call("sync")
+        self.assertTrue(self.call("inherit-alias", "first", uid))
+        self.call("sync")
+        self.assertEqual(self.call("list")[0]["alias"], "本地名称")
+        self.call("pending-alias", "second", "Later")
+        self.call("inherit-alias", "second", uid)
+        self.assertEqual(self.call("list")[0]["alias"], "本地名称")
+        self.assertEqual(self.call("dashboard")["pending_aliases"], [])
+
     def write(self, name, rows):
         f = self.root / name
         f.parent.mkdir(parents=True, exist_ok=True)

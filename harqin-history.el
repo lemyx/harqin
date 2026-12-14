@@ -25,16 +25,49 @@
           harqin--assignments (plist-get data :assignments)
           harqin--filtered (plist-get data :filtered)
           harqin--filtered-titles (plist-get data :filtered_titles)
+          harqin--pending-aliases (plist-get data :pending_aliases)
           harqin--rows (plist-get data :rows))))
 
 (defvar harqin--history-updated-hook nil
   "Hook run after reading the session index in History.")
 
+(defun harqin--terminal-key (rec)
+  "Identify a local terminal instance independently of its changing title."
+  (when (and (not (herdrel-address-machine (plist-get rec :address)))
+             (or (plist-get rec :identity)
+                 (and (plist-get rec :created_ms) (plist-get rec :pid))))
+    (let ((print-length nil) (print-level nil))
+      (secure-hash 'sha256
+                   (prin1-to-string
+                    (mapcar (lambda (field) (plist-get rec field))
+                            '(:address :identity :created_ms :pid)))))))
+
+(defun harqin--inherit-live-aliases ()
+  "Move pending titles only to uniquely matched local sessions."
+  (when harqin--pending-aliases
+    (let (changed)
+      (dolist (rec harqin--live)
+        (when-let* ((key (harqin--terminal-key rec))
+                    ((assoc key harqin--pending-aliases))
+                    (agent (harqin--live-agent rec))
+                    (uid (harqin--live-uid rec agent))
+                    ((string-prefix-p (concat agent ":") uid))
+                    ((not (seq-some
+                           (lambda (other)
+                             (and (not (eq rec other))
+                                  (equal uid (harqin--live-uid other (harqin--live-agent other)))))
+                           harqin--live)))
+                    ((harqin--call "inherit-alias" key uid)))
+          (setq changed t)))
+      changed)))
+
 (defun harqin--list (&optional reset indexed)
   (harqin--read-dashboard)
   (setq harqin--live (harqin--live-records))
-  (when (and indexed (harqin--inherit-live-projects))
-    (harqin--read-dashboard))
+  (when indexed
+    (let ((projects-changed (harqin--inherit-live-projects)))
+      (when (or (harqin--inherit-live-aliases) projects-changed)
+        (harqin--read-dashboard))))
   (harqin--sync-terminal-names)
   (harqin--render reset)
   (run-hooks 'harqin--history-updated-hook))
@@ -343,10 +376,21 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
 
 (defun harqin-rename ()
   (interactive)
-  (let ((row (harqin--saved-row)))
-    (harqin--call "alias" (string-trim (read-string "Local title (empty resets) · " (harqin--title row)))
-                (plist-get row :uid))
-    (harqin--list)))
+  (let* ((row (harqin--at-point))
+         (rec (and (plist-get row :temporary) (plist-get row :live)))
+         (key (and rec (or (harqin--terminal-key rec)
+                           (user-error "No stable local terminal identity"))))
+         (title (string-trim (read-string "Local title (empty resets) · " (harqin--title row)))))
+    (if key
+        (progn
+          (unless (seq-some (lambda (now) (equal key (harqin--terminal-key now)))
+                            (harqin--live-records))
+            (user-error "Terminal changed or closed. Refresh with g"))
+          (harqin--call "pending-alias" key title)
+          (harqin--list)
+          (harqin-refresh))
+      (harqin--call "alias" title (plist-get row :uid))
+      (harqin--list))))
 
 (defun harqin-backup ()
   (interactive)

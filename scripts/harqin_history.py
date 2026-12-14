@@ -35,6 +35,7 @@ def connect():
         uid TEXT PRIMARY KEY, agent TEXT, sid TEXT, cwd TEXT, updated INTEGER,
         title TEXT, turns INTEGER, preview TEXT, body TEXT, stamp TEXT,
         native INTEGER, archived INTEGER, alias TEXT DEFAULT '')""")
+    db.execute("CREATE TABLE IF NOT EXISTS pending_aliases (terminal TEXT PRIMARY KEY, alias TEXT)")
     # Old backups lack source metadata. Remember only the excluded IDs so
     # restoring one cannot revive a child whose rollout has since disappeared.
     db.execute("CREATE TABLE IF NOT EXISTS codex_internal (sid TEXT PRIMARY KEY)")
@@ -1062,7 +1063,31 @@ def run(db, op, args):
     if op == "delete-many":
         return delete_many(db, *args)
     if op == "dashboard":
-        return projects.dashboard(db, ROOT, listing, *args)
+        data = projects.dashboard(db, ROOT, listing, *args)
+        data["pending_aliases"] = [list(row) for row in db.execute(
+            "SELECT terminal,alias FROM pending_aliases")]
+        return data
+    if op == "pending-alias":
+        key, title = args
+        with db:
+            if title:
+                db.execute("INSERT OR REPLACE INTO pending_aliases VALUES (?,?)", (key, title))
+            else:
+                db.execute("DELETE FROM pending_aliases WHERE terminal=?", (key,))
+        return True
+    if op == "inherit-alias":
+        key, uid = args
+        with db:
+            # Keep the pending name until the session exists. An existing
+            # explicit History alias always wins, including concurrent edits.
+            db.execute("BEGIN IMMEDIATE")
+            pending = db.execute("SELECT alias FROM pending_aliases WHERE terminal=?", (key,)).fetchone()
+            if not pending or not db.execute("SELECT 1 FROM sessions WHERE uid=?", (uid,)).fetchone():
+                return None
+            db.execute("UPDATE sessions SET alias=? WHERE uid=? AND coalesce(alias,'')=''",
+                       (pending[0], uid))
+            db.execute("DELETE FROM pending_aliases WHERE terminal=?", (key,))
+        return True
     if op == "projects":
         return projects.catalog(db, ROOT)
     if op in ("project-assign", "project-inherit"):
