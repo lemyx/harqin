@@ -28,6 +28,76 @@
 
 (declare-function harqin--meow-enable "harqin-meow")
 (declare-function harqin--meow-disable "harqin-meow")
+(declare-function pgtk-use-im-context "pgtkim.c" (use-p &optional terminal))
+(defvar pgtk-use-im-context-on-new-connection)
+
+(defvar harqin--im-terminals nil
+  "PGTK terminals handled this activation and whether to restore GTK input.")
+(defvar harqin--im-changing nil)
+
+(defun harqin--im-user-change (_use &optional device)
+  "Leave an explicit change to DEVICE alone, even on subsequent frames."
+  (unless harqin--im-changing
+    (when-let* ((entry (assq (get-device-terminal device) harqin--im-terminals)))
+      (setcdr entry nil))))
+
+(defun harqin--im-sync (&optional _frame)
+  "Disable GTK input once per display connection, including daemon clients."
+  ;; Emacs exposes a setter but no getter.  Leave its connection default
+  ;; untouched and use that as the baseline for each newly seen terminal.
+  (let ((harqin--im-changing t)
+        (live (terminal-list)))
+    (setq harqin--im-terminals
+          (seq-filter (lambda (entry) (memq (car entry) live)) harqin--im-terminals))
+    (dolist (term live)
+      (when (and (eq (terminal-live-p term) 'pgtk)
+                 (not (assq term harqin--im-terminals)))
+        (pgtk-use-im-context nil term)
+        (push (cons term pgtk-use-im-context-on-new-connection)
+              harqin--im-terminals)))))
+
+(defun harqin--im-stop ()
+  "Release the input contexts still managed by Harqin."
+  (remove-hook 'after-init-hook #'harqin--im-start)
+  (remove-hook 'after-make-frame-functions #'harqin--im-sync)
+  (when (fboundp 'pgtk-use-im-context)
+    (advice-remove 'pgtk-use-im-context #'harqin--im-user-change)
+    (dolist (entry harqin--im-terminals)
+      (when (and (cdr entry) pgtk-use-im-context-on-new-connection
+                 (eq (terminal-live-p (car entry)) 'pgtk))
+        (condition-case err
+            (pgtk-use-im-context t (car entry))
+          (error (message "Harqin could not restore GTK input: %s"
+                          (error-message-string err)))))))
+  (setq harqin--im-terminals nil))
+
+(defun harqin--im-start ()
+  "Install input handling after Emacs has applied its own PGTK defaults."
+  (condition-case err
+      (progn
+        (harqin--im-sync)
+        (add-hook 'after-make-frame-functions #'harqin--im-sync)
+        (advice-add 'pgtk-use-im-context :after #'harqin--im-user-change))
+    (error
+     ;; Live option changes and deferred startup run outside mode setup.
+     (harqin--im-stop)
+     (signal (car err) (cdr err)))))
+
+(defun harqin--im-configure (enabled)
+  "Apply ENABLED to Linux PGTK displays while the global mode is active."
+  (if (not (and enabled (eq system-type 'gnu/linux)
+                (boundp 'pgtk-use-im-context-on-new-connection)
+                (fboundp 'pgtk-use-im-context)))
+      (harqin--im-stop)
+    ;; The PGTK startup handler applies the user's default at depth zero.
+    (if after-init-time
+        (harqin--im-start)
+      (add-hook 'after-init-hook #'harqin--im-start 90))))
+
+(defun harqin--im-option-changed (_symbol value operation where)
+  "Apply global assignments from Customize, setopt or setq."
+  (when (and (eq operation 'set) (null where))
+    (harqin--im-configure value)))
 
 (defvar harqin--menu-keys nil
   "Native Herdrel menu keys displaced by Harqin.")
@@ -88,6 +158,8 @@
 
 (defun harqin--enable ()
   "Install the configured integrations."
+  (harqin--im-configure harqin-disable-system-input-method)
+  (add-variable-watcher 'harqin-disable-system-input-method #'harqin--im-option-changed)
   (harqin--menu-enable)
   (harqin--active-timer t)
   (dolist (hook harqin--hooks) (add-hook (car hook) (cdr hook)))
@@ -102,6 +174,8 @@
 
 (defun harqin--disable ()
   "Detach integrations without closing any terminal or stopping Core."
+  (remove-variable-watcher 'harqin-disable-system-input-method #'harqin--im-option-changed)
+  (harqin--im-stop)
   (harqin--active-timer nil)
   (remove-hook 'emacs-startup-hook #'harqin--startup)
   (dolist (hook harqin--hooks) (remove-hook (car hook) (cdr hook)))

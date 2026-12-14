@@ -39,6 +39,13 @@
 Enable Meow globally in your configuration.  Toggle Harqin to apply changes."
   :type 'boolean)
 
+(defcustom harqin-disable-system-input-method t
+  "Disable GTK input contexts throughout Linux PGTK Emacs while Harqin runs.
+This affects ordinary editing buffers too.  Emacs input methods such as
+Rime are independent.  Native X11 uses the useXIM startup resource instead.
+On exit, restore the configured PGTK default for connections we changed."
+  :type 'boolean)
+
 (defcustom harqin-enable-icons t
   "Use bundled SVG logos and status icons when the display supports them."
   :type 'boolean)
