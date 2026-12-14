@@ -151,8 +151,28 @@
     (enable-theme-functions . harqin--theme-changed)
     (disable-theme-functions . harqin--theme-changed)))
 
+(defvar ghostel-immediate-redraw-interval)
+(defvar ghostel-timer-delay)
+
+(defun harqin--terminal-output (write-output bytes &optional no-reply)
+  "Let Ghostel coalesce split Antigravity prompt updates within a frame.
+Forward BYTES and NO-REPLY to WRITE-OUTPUT synchronously.  Only the
+screen repaint is deferred, never protocol replies or terminal input."
+  (if (and (boundp 'ghostel-immediate-redraw-interval)
+           (boundp 'ghostel-timer-delay)
+           (bound-and-true-p herdrel-vt--address)
+           (harqin--local-terminal-p)
+           herdrel--state
+           (equal "agy" (harqin--cli-name
+                         (herdrel-state-terminal herdrel--state herdrel-vt--address))))
+      (let ((ghostel-immediate-redraw-interval 0)
+            (ghostel-timer-delay (min 0.016 ghostel-timer-delay)))
+        (funcall write-output bytes no-reply))
+    (funcall write-output bytes no-reply)))
+
 (defconst harqin--advice
-  '((herdrel-agents--agent-p :before-until harqin--active-cli-p)
+  '((ghostel-write-output :around harqin--terminal-output)
+    (herdrel-agents--agent-p :before-until harqin--active-cli-p)
     (herdrel-agents--render :around harqin--active-decoration)
     (herdrel-terminal-group :before-until harqin--active-group)))
 
