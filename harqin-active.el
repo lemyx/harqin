@@ -144,16 +144,20 @@ Resolve only exact matches in HOME, including rows hidden by History search."
                 (or (seq-find (lambda (r) (equal uid (plist-get r :uid))) harqin--rows)
                     (when-let* ((pair (assoc uid harqin--filtered-titles)))
                       (list :agent agent :alias (nth 1 pair) :title (nth 2 pair))))))))
-         (alias (herdrel--nonempty (plist-get indexed :alias)))
+         (indexed-alias (herdrel--nonempty (plist-get indexed :alias)))
+         (alias (if indexed indexed-alias
+                  (when (buffer-live-p home)
+                    (with-current-buffer home (harqin--pending-alias rec)))))
          (native (and indexed (herdrel--nonempty (harqin--summary indexed :title))))
          (original (or native (harqin--terminal-title rec)))
          (manual (herdrel--nonempty (herdrel-state-label rec "herdrel.name")))
-         (task (or manual alias original))
+         (task (or alias native manual original))
          (cwd (herdrel-terminal-cwd rec))
          (folder (and cwd (herdrel--nonempty (file-name-nondirectory (directory-file-name cwd)))))
          (program (harqin--agent (list :agent agent))))
     (list :title (or task (string-join (delq nil (list program folder)) " · "))
-          :session original :alias alias :buffer-name (or task folder))))
+          :session original :alias alias :manual manual
+          :buffer-name (or manual indexed-alias original folder))))
 
 (defun harqin-terminal-buffer-name (address rec)
   "Use the local topic and task in the configured group and name fields.
