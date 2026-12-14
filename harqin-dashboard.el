@@ -612,6 +612,48 @@ For READ-ONLY viewing, a shared server may hold the session's write lock."
                         row))
                     harqin--rows))))
 
+(defun harqin--group-forks (rows)
+  "Expand visible fork families in ROWS, newest family first.
+The index supplies descending modification time with UID as tie breaker.
+Filtering preserves that order, so the first encounter ranks the family.
+Keep temporary terminals in their original leading positions."
+  (if (not (seq-some (lambda (row) (plist-get row :fork_parent)) rows))
+      rows
+    (let ((visible (make-hash-table :test #'equal))
+          (children (make-hash-table :test #'equal))
+          (seen (make-hash-table :test #'equal))
+          (path (make-hash-table :test #'equal))
+          result)
+      (dolist (row rows)
+        (puthash (plist-get row :uid) row visible)
+        (when-let* ((parent (plist-get row :fork_parent)))
+          (push row (gethash parent children))))
+      (dolist (row rows)
+        (unless (gethash (plist-get row :uid) seen)
+          (let ((root (plist-get row :uid))
+                parent stack)
+            (clrhash path)
+            ;; A hidden parent is a virtual root shared by visible siblings.
+            (while (and (not (gethash root path))
+                        (setq parent (plist-get (gethash root visible) :fork_parent)))
+              (puthash root t path)
+              (setq root parent))
+            (push root stack)
+            (while stack
+              (let ((uid (pop stack)))
+                (unless (gethash uid seen)
+                  (puthash uid t seen)
+                  (when-let* ((item (gethash uid visible))) (push item result))
+                  ;; Push newest first so the oldest child is visited next.
+                  ;; Stable sorting on the reversed input preserves index ties.
+                  (dolist (child (seq-sort
+                                  (lambda (a b)
+                                    (> (or (plist-get a :created) most-positive-fixnum)
+                                       (or (plist-get b :created) most-positive-fixnum)))
+                                  (gethash uid children)))
+                    (push (plist-get child :uid) stack))))))))
+      (nreverse result))))
+
 (defun harqin--selection-colors (agent)
   "Return the marker and background colors of the selected AGENT."
   (let ((dark (eq (frame-parameter nil 'background-mode) 'dark)))
@@ -744,6 +786,7 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
          (rows (if active
                    (seq-filter (lambda (r) (equal harqin--project (harqin--row-project r))) rows)
                  rows))
+         (rows (harqin--group-forks rows))
          (count (length rows))
          tabs first target last project-point)
     (setq harqin--total total
@@ -758,7 +801,7 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
              (harqin--project-focus
               "  j/k Preview  RET/l Sessions  Esc Cancel  p Find project  TAB Views  n New")
              (marked
-              "  m Mark  u Unmark  U Clear  * All  a Archive  C-u a Unarchive  D Delete  f Jump  ? Help")
+              "  m Mark  u Unmark  U Clear  * All  P Move  a Archive  C-u a Unarchive  D Delete  f Jump  ? Help")
              ((>= width 150)
               "  RET Continue  c Agent  n New  l Live  / Search  v Read  F Fork  p Projects  R Rename  a Archive  TAB Views  b Backup  r Restore  g Refresh  ? Help")
              ((>= width 126)
@@ -906,8 +949,8 @@ Press q to clear the search or quit Home when no search is active.
 Press g to redraw the display and refresh the local session index.
 Above the first session, k visits column headings, tabs and buffer start.
 Press j from any of these positions to return to the first session.
-Use p to switch projects and P to file a session.  Manage folders and
-projects with \\[harqin-project-menu].  Use R to rename, a to archive or
+Use p to switch projects and P to move marks or the current session.
+Manage folders and projects with \\[harqin-project-menu].  Use R to rename, a to archive or
 unarchive, and TAB to open Active.  Use b to back up or r to restore.
 The asterisk on Antigravity denotes desktop sessions (automatic transfer).
 Forks are marked ↳.  Press ^ to select the parent without resuming it.

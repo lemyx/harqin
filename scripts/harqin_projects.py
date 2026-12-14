@@ -54,9 +54,10 @@ def dashboard(db, root, listing, query=""):
         roots = {path: p["id"] for p in projects for path in [*p["workspaces"], p["scratch"]]}
 
         # Resolve against all parents, including those excluded by search.
-        forks = {uid: (parent, cwd, title) for uid, parent, cwd, title in db.execute(
-            """SELECT f.uid,f.parent,s.cwd,coalesce(nullif(s.alias,''),s.title)
-               FROM codex_forks f LEFT JOIN sessions s ON s.uid=f.parent""")}
+        forks = {uid: (parent, cwd, title, created)
+                 for uid, parent, cwd, title, created in db.execute(
+            """SELECT f.uid,f.parent,s.cwd,coalesce(nullif(s.alias,''),s.title),f.created
+               FROM session_forks f LEFT JOIN sessions s ON s.uid=f.parent""")}
 
         def workspace(cwd):
             if cwd and os.path.isabs(cwd):
@@ -76,12 +77,12 @@ def dashboard(db, root, listing, query=""):
             # explicit Inbox selection or a launch label, always take priority.
             if uid in explicit:
                 return explicit[uid]
-            if uid not in forks:
+            if not uid.startswith("codex:") or uid not in forks:
                 return workspace(cwd)
             seen = {uid}
             fallback = workspace(cwd)
             while uid in forks:
-                parent, parent_cwd, title = forks[uid]
+                parent, parent_cwd, title, _ = forks[uid]
                 if parent in seen:
                     return workspace(cwd)
                 if title is None:
@@ -100,7 +101,7 @@ def dashboard(db, root, listing, query=""):
         for row in rows:
             row["project"], row["project_source"] = resolve(row["uid"], row["cwd"])
             if row["uid"] in forks:
-                row["fork_parent"], _, row["fork_title"] = forks[row["uid"]]
+                row["fork_parent"], _, row["fork_title"], row["created"] = forks[row["uid"]]
         # An indexed thread excluded by a search must not reappear under a
         # live terminal ID. Active also needs its actual project while filtered.
         filtered, filtered_titles = [], []

@@ -89,7 +89,7 @@
                                      'hh-section-offset 2 'help-echo (harqin--project-info id)))
           (insert "\n")
           (when open
-            (dolist (row (nreverse (gethash id groups)))
+            (dolist (row (harqin--group-forks (nreverse (gethash id groups))))
               (harqin--sidebar-session row icons))))))))
 
 (defun harqin--sidebar-render (&optional reset)
