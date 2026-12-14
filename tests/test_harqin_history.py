@@ -134,6 +134,77 @@ class History(unittest.TestCase):
             self.assertEqual(sessions.owner("kiro", "sess_demo"), 888)
             self.assertIsNone(sessions.owner("kiro", "sess_dem"))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Kiro V3 worker lease")
+    def test_kiro_native_lease(self):
+        sid = "sess_" + SID
+        uid = "kiro:" + sid
+        folder = ".kiro/sessions/test/" + sid
+        log = self.write(folder + "/messages.jsonl", [{"kind": "user", "data": {"content": "sample"}}])
+        meta = self.write(folder + "/session.json", [{"id": sid}])
+        cli = self.root / "kiro-cli"
+        cli.write_text("""#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+def reply(n, result):
+    print(json.dumps(dict(id=n, result=result)), flush=True)
+assert sys.argv[-2:] == ['--workspace-trust','untrusted']
+assert json.loads(input())['method'] == 'initialize'
+reply(1, {'agentCapabilities': {'loadSession':True, 'sessionCapabilities':{'delete':{}}}})
+req = sys.stdin.readline()
+if not req:
+    sys.exit()
+op = json.loads(req)
+assert op['method'] == 'session/load'
+sid = op['params']['sessionId']
+root = Path.home()/'.kiro'
+lease = root/'session-leases'/(sid+'.lease')
+lease.parent.mkdir(exist_ok=True)
+target = root/'sessions/test'/sid
+case = os.getenv('CASE')
+worker = subprocess.Popen([sys.executable,'-c','import time;time.sleep(10)'],stdin=subprocess.DEVNULL)
+try:
+    if case != 'absent':
+        lease.write_text(json.dumps(dict(v=1, pid=worker.pid, hostId=os.uname().nodename,
+                          parentPid=os.getpid() if case != 'race' else os.getppid())))
+    if case == 'changed':
+        (target/'messages.jsonl').write_text('changed')
+    reply(2,{})
+    req = sys.stdin.readline()
+    if req:
+        (root/'requested').touch()
+        assert json.loads(req) == dict(id=3, jsonrpc='2.0', method='session/delete', params={'sessionId':sid})
+        for path in target.iterdir():
+            path.unlink()
+        target.rmdir()
+        reply(3,{})
+finally:
+    lease.unlink(missing_ok=True)
+    worker.terminate()
+    worker.wait()
+""")
+        cli.chmod(0o700)
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
+        self.call("sync")
+        self.call("archived", 1, uid)
+        for case in ("absent", "race", "changed"):
+            self.env["CASE"] = case
+            self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+            self.assertFalse((self.root / ".kiro/requested").exists())
+            self.assertTrue(log.exists() and meta.exists())
+        self.env.pop("CASE")
+        self.write(folder + "/messages.jsonl", [{"kind": "user", "data": {"content": "sample"}}])
+        self.call("sync")
+        lease = self.write(".kiro/session-leases/" + sid + ".lease", [{"v": 1}])
+        self.assertIn("lease", self.call("delete-many", [uid])[0]["reason"])
+        lease.unlink()
+        meta.write_text(json.dumps({"id": "other"}))
+        self.assertIn("mismatch", self.call("delete-many", [uid])[0]["reason"])
+        meta.write_text(json.dumps({"id": sid}))
+        self.assertEqual(self.call("delete-many", [uid])[0]["status"], "deleted")
+        self.assertFalse(log.parent.exists())
+        self.call("sync")
+        self.assertNotIn(uid, [r["uid"] for r in self.call("list")])
+
     def test_acp_fork(self):
         cli = self.root / "fake-acp"
         cli.write_text("""#!/usr/bin/env python3

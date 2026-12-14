@@ -53,9 +53,40 @@ def registered_owner(path, agent, sid):
         return pid
 
 
+def kiro_lease(sid):
+    return HOME / ".kiro/session-leases" / (sid + ".lease")
+
+
+def kiro_lease_owner(sid, parent=None):
+    """Verify Kiro V3's local Node worker and its live CLI parent."""
+    path = kiro_lease(sid)
+    if not os.path.lexists(path):
+        return
+    if (path.resolve(strict=True) != path or not path.is_file()
+            or path.stat().st_uid != os.getuid() or path.stat().st_nlink != 1):
+        raise ValueError("Unsafe Kiro session lease")
+    info = json.loads(path.read_text(encoding="utf8"))
+    if not isinstance(info, dict):
+        return
+    pid, ppid = info.get("pid"), info.get("parentPid")
+    if (info.get("v") != 1 or info.get("hostId") != os.uname().nodename
+            or type(pid) is not int or pid <= 0 or type(ppid) is not int or ppid <= 0
+            or (parent is not None and ppid != parent)):
+        return
+    worker, cli = PROC / str(pid), PROC / str(ppid)
+    if (worker.stat().st_uid == cli.stat().st_uid == os.getuid()
+            and (worker / "stat").read_text().rsplit(")", 1)[1].split()[1] == str(ppid)
+            and (parent is not None or (cli / "comm").read_bytes().strip().startswith(b"kiro-cli"))):
+        return pid
+
+
 def kiro_owner(sid, strict=False):
     """Handle per-session files, directory sessions and explicit CLI resumes."""
     root = HOME / ".kiro/sessions"
+    with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+        pid = kiro_lease_owner(sid)
+        if pid:
+            return pid
     paths = []
     for path in root.rglob(sid + "*"):
         if path.name == sid and path.is_dir():
@@ -120,7 +151,7 @@ class NoSessionDelete(ValueError):
 
 
 def acp_delete(agent, sid, guard):
-    """Use only an advertised native delete operation, without loading a session."""
+    """Use only an advertised native delete operation under GUARD."""
     binary = {"agy": "agy", "kiro": "kiro-cli"}[agent]
     return _acp_session(agent, sid, HOME, binary, guard)
 
@@ -150,7 +181,8 @@ def _acp_session(agent, sid, cwd, binary, delete_guard=None):
                 return reply["result"]
         raise RuntimeError("ACP exited or timed out")
 
-    timer = threading.Timer(15, proc.kill)
+    # Offline V3 startup plus native lease acquisition can exceed 15s.
+    timer = threading.Timer(35 if agent == "kiro" and delete_guard else 15, proc.kill)
     timer.start()
     try:
         init = request(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {},
@@ -158,9 +190,9 @@ def _acp_session(agent, sid, cwd, binary, delete_guard=None):
         caps = init.get("agentCapabilities", {}).get("sessionCapabilities", {})
         if delete_guard is not None:
             if not isinstance(caps.get("delete"), dict):
-                raise NoSessionDelete("CLI does not advertise ACP session deletion")
-            with delete_guard():
-                result = request(2, "session/delete", {"sessionId": sid})
+                raise NoSessionDelete("CLI lacks ACP session deletion. Check login and version")
+            with delete_guard(proc, request, init) as request_id:
+                result = request(request_id, "session/delete", {"sessionId": sid})
                 if not isinstance(result, dict) or result.get("deleted") is False:
                     raise RuntimeError("Unconfirmed deletion")
             return
