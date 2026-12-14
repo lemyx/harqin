@@ -122,11 +122,11 @@ Do not use the shared, user-editable terminal label as a History title."
   (let* ((cwd (herdrel-terminal-cwd rec))
          (leaf (when cwd (file-name-nondirectory (directory-file-name cwd))))
          (parent (and cwd (file-name-directory (directory-file-name cwd))))
-         (title (string-trim (or (herdrel--nonempty (plist-get rec :name))
+         (title (string-trim (or (harqin--nonempty (plist-get rec :name))
                                  (plist-get rec :title) ""))))
     (when (equal (harqin--cli-name rec) "codex")
       (setq title (replace-regexp-in-string (rx bos (in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏") (+ space)) "" title))
-      (when (herdrel--nonempty leaf)
+      (when (harqin--nonempty leaf)
         (setq title (string-remove-suffix (concat " | " leaf) title))
         ;; Codex can show just the parent workspace name when started in a subdir.
         (when (and parent (equal title (file-name-nondirectory (directory-file-name parent))))
@@ -144,16 +144,16 @@ Resolve only exact matches in HOME, including rows hidden by History search."
                 (or (seq-find (lambda (r) (equal uid (plist-get r :uid))) harqin--rows)
                     (when-let* ((pair (assoc uid harqin--filtered-titles)))
                       (list :uid uid :agent agent :alias (nth 1 pair) :title (nth 2 pair))))))))
-         (indexed-alias (herdrel--nonempty (plist-get indexed :alias)))
+         (indexed-alias (harqin--nonempty (plist-get indexed :alias)))
          (alias (if indexed indexed-alias
                   (when (buffer-live-p home)
                     (with-current-buffer home (harqin--pending-alias rec)))))
-         (native (and indexed (herdrel--nonempty (harqin--summary indexed :title))))
+         (native (and indexed (harqin--nonempty (harqin--summary indexed :title))))
          (original (or native (harqin--terminal-title rec)))
-         (manual (herdrel--nonempty (herdrel-state-label rec "herdrel.name")))
+         (manual (harqin--nonempty (herdrel-state-label rec "herdrel.name")))
          (task (or alias native manual original))
          (cwd (herdrel-terminal-cwd rec))
-         (folder (and cwd (herdrel--nonempty (file-name-nondirectory (directory-file-name cwd)))))
+         (folder (and cwd (harqin--nonempty (file-name-nondirectory (directory-file-name cwd)))))
          (program (harqin--agent (list :agent agent))))
     (list :title (or task (string-join (delq nil (list program folder)) " · "))
           :history-uid (plist-get indexed :uid) :session original :alias alias :manual manual
@@ -180,13 +180,8 @@ Format a copy of REC so Core keeps its original labels and ADDRESS."
 
 (defun harqin--sync-terminal-names ()
   "Sync tasks and projects without overriding manually named buffers."
-  (when (and (eq herdrel-vt-buffer-name-function #'harqin-terminal-buffer-name)
-             (herdrel-connected-p))
-    (maphash (lambda (address buffer)
-               (when-let* (((buffer-live-p buffer))
-                           (rec (herdrel-state-terminal herdrel--state address)))
-                 (herdrel-vt-sync-buffer-name buffer rec)))
-             herdrel--buffers)))
+  (when (eq herdrel-vt-buffer-name-function #'harqin-terminal-buffer-name)
+    (harqin--runtime-each-buffer #'herdrel-vt-sync-buffer-name)))
 
 (defun harqin--active-decoration (render)
   "Use the dashboard only in Harqin's own buffer."
@@ -218,17 +213,6 @@ Format a copy of REC so Core keeps its original labels and ADDRESS."
 (defun harqin-toggle-tab ()
   (interactive)
   (if harqin--active-home (harqin-show-history) (harqin-show-active)))
-
-(defun harqin--connect-running-core ()
-  "Subscribe to an existing local Core. History also works offline."
-  (condition-case err
-      (progn
-        (require 'herdrel)
-        (unless (or (herdrel-connected-p) herdrel--manual-disconnect)
-          (when (zerop (call-process (herdrel-transport-find-hc) nil nil nil
-                                     "server" "status" "--json"))
-            (herdrel-ensure-connected))))
-    (error (message "Harqin Active unavailable · %s" (error-message-string err)))))
 
 (provide 'harqin-active)
 ;;; harqin-active.el ends here

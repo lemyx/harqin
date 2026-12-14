@@ -13,7 +13,11 @@
 (require 'subr-x)
 (require 'button)
 (require 'transient)
-(require 'herdrel)
+(require 'harqin-runtime)
+
+(defun harqin--nonempty (value)
+  "Return VALUE when it is a nonempty string."
+  (and (stringp value) (not (string-empty-p value)) value))
 
 (declare-function harqin--question-replies "harqin-transcript" (text))
 
@@ -197,28 +201,6 @@ trusted, isolated environments.  Reconnecting never changes permissions."
   (or (and (not harqin--project-focus)
            (get-text-property (line-beginning-position) 'hh-row))
       (unless quiet (user-error "Select a session first"))))
-
-(defun harqin--cli-name (rec)
-  "Recognize local CLI launches before their first Core status report."
-  (let ((name (herdrel-terminal-field rec 'agent)))
-    (seq-some
-     (lambda (program)
-       (when (stringp program)
-         (pcase (downcase (file-name-nondirectory program))
-           ("codex" "codex") ((or "agy" "antigravity") "agy")
-           ((or "claude" "claude-code" "claude code") "claude")
-           ((or "kiro" "kiro-cli") "kiro"))))
-     (list name (plist-get rec :template) (herdrel-terminal-field rec 'process)
-           (car (append (plist-get rec :argv) nil))))))
-
-(defun harqin--live-agent (rec)
-  (or (harqin--cli-name rec)
-      (and (herdrel-agents--agent-p rec)
-           (or (plist-get rec :template) (herdrel-terminal-field rec 'agent)))))
-
-(defun harqin--live-records ()
-  (when (and (featurep 'herdrel-ui) (herdrel-connected-p))
-    (seq-filter #'harqin--live-agent (herdrel-state-terminals-list herdrel--state t))))
 
 (defconst harqin--launchers
   '(("codex" "Codex" ("codex") ("resume") "--yolo")

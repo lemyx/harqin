@@ -15,7 +15,7 @@
         (previous (copy-tree (transient-get-suffix 'herdrel-menu 'herdrel-prev)))
         (attention (copy-tree (transient-get-suffix 'herdrel-menu 'herdrel-next-attention))))
     (require 'harqin)
-    (dolist (library '("harqin" "harqin-history" "harqin-dashboard"))
+    (dolist (library '("harqin" "harqin-runtime" "harqin-history" "harqin-dashboard"))
       (should (file-in-directory-p (locate-library library) default-directory)))
     (should (file-in-directory-p (symbol-file 'harqin-archive) default-directory))
     (should-not (featurep 'meow))

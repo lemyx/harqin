@@ -593,7 +593,7 @@ For READ-ONLY viewing, a shared server may hold the session's write lock."
              ;; A temporary entry without a useful title can still identify
              ;; the live terminal by its label. Never persist this fallback.
              (title (or (harqin--terminal-title rec)
-                        (herdrel--nonempty (herdrel-state-label rec "herdrel.name"))
+                        (harqin--nonempty (herdrel-state-label rec "herdrel.name"))
                         (herdrel-terminal-display-name rec)))
              (alias (or (harqin--pending-alias rec) ""))
              (row (list :uid (concat "live:" address) :agent agent :live rec :temporary t

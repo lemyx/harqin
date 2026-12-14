@@ -226,11 +226,6 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
       (list :row row :terminal terminal :pid pid
             :status (if running "Running" "Locked")))))
 
-(defun harqin--same-terminal-p (old current)
-  "Reject a reused Core address if the terminal identity or PID changed."
-  (cl-every (lambda (field) (equal (plist-get old field) (plist-get current field)))
-            '(:address :identity :pid)))
-
 (defun harqin--delete-entry ()
   "Return the busy entry currently selected in the transient."
   (let ((scope (transient-scope 'harqin--delete-menu)))
@@ -293,7 +288,7 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
                    (harqin--same-terminal-p terminal now))
         (user-error "Session ownership changed. Refresh with g"))
       (cond ((equal key "i") (harqin--describe-process entry))
-            (terminal (herdrel-open-terminal (plist-get terminal :address)))
+            (terminal (harqin--runtime-open (plist-get terminal :address)))
             (t (harqin-view row))))))
 
 (defun harqin--confirm-delete (rows marked)

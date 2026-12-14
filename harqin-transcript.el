@@ -296,21 +296,12 @@
         (goto-char (match-beginning 0)))
       (set-buffer-modified-p nil))))
 
-(defun harqin--local-terminal-p ()
-  "Return non-nil for the attached local Herdrel terminal in this buffer."
-  (and (derived-mode-p 'ghostel-mode)
-       (bound-and-true-p herdrel-vt--address)
-       (bound-and-true-p herdrel-vt--conn)
-       (eq herdrel-vt--conn herdrel--conn)
-       (herdrel-connected-p)
-       (not (herdrel-address-machine herdrel-vt--address))))
-
 (defun harqin--terminal-row ()
   "Resolve a live local terminal to one exact indexed conversation."
   (unless (harqin--local-terminal-p)
     (user-error "Open a connected local Herdrel terminal first"))
   (let* ((address herdrel-vt--address)
-         (rec (herdrel-state-terminal herdrel--state address))
+         (rec (harqin--runtime-current address))
          (pid (plist-get rec :pid))
          (agent (and (equal (plist-get rec :state) "live") (harqin--cli-name rec))))
     (unless agent (user-error "No live coding agent in %s" address))
@@ -323,7 +314,7 @@
            (row (and sid (seq-find (lambda (item) (equal (plist-get item :uid) uid))
                                    (harqin--call "list" sid))))
            (current (and (harqin--local-terminal-p)
-                         (herdrel-state-terminal herdrel--state address))))
+                         (harqin--runtime-current address))))
       (unless (and (equal (plist-get current :state) "live")
                    (equal (plist-get current :pid) pid)
                    (equal (plist-get current :identity) (plist-get rec :identity)))

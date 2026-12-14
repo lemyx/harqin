@@ -8,6 +8,26 @@
 (defconst harqin-test-row '(:uid "codex:demo" :agent "codex" :sid "demo" :cwd "/tmp/"
                                  :title "Test" :alias "" :archived 0 :native 1 :updated 1 :preview "ok"))
 
+(ert-deftest harqin-test-runtime-snapshots ()
+  "Never treat cached data as current while offline or resume a remote match."
+  (let ((herdrel--state (herdrel-state-create))
+        (local '(:address "t1" :state "live" :template "codex"))
+        (remote '(:address "box/t1" :state "live" :template "codex"))
+        online)
+    (setf (herdrel-state-order herdrel--state) '("box/t1" "t1"))
+    (dolist (rec (list local remote))
+      (puthash (plist-get rec :address) rec (herdrel-state-terminals herdrel--state)))
+    (cl-letf (((symbol-function 'herdrel-connected-p) (lambda () online))
+              ((symbol-function 'herdrel-ensure-connected)
+               (lambda () (ert-fail "Passive query tried to connect"))))
+      (should (equal local (harqin--runtime-terminal "t1")))
+      (should-not (harqin--runtime-current "t1"))
+      (should-not (harqin--runtime-active-records))
+      (should-not (harqin--live-records))
+      (setq online t)
+      (should (equal remote (harqin--runtime-current "box/t1")))
+      (should (equal local (harqin--runtime-find-local #'identity))))))
+
 (ert-deftest harqin-test-toggle-home ()
   "Return to the last tab and attached terminal without re-opening either."
   (save-window-excursion

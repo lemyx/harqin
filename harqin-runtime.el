@@ -1,0 +1,175 @@
+;;; harqin-runtime.el --- Terminal operations for Harqin -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+;; Keep Core transport, terminal identity and agent status here.  Passive
+;; reads never start a server.  The views still use native Herdrel commands,
+;; keymaps and folding state, and History owns native conversation IDs.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'herdrel)
+
+(defun harqin--runtime-terminal (address)
+  "Look up ADDRESS in the last Core snapshot, without connecting."
+  (when herdrel--state (herdrel-state-terminal herdrel--state address)))
+
+(defun harqin--runtime-current (address)
+  "Return the current record for ADDRESS only with an active subscription."
+  (and (herdrel-connected-p) (herdrel-state-terminal herdrel--state address)))
+
+(defun harqin--runtime-find-local (predicate)
+  "Find a local live record matching PREDICATE after explicit connection."
+  (seq-find (lambda (rec)
+              (and (not (herdrel-address-machine (plist-get rec :address)))
+                   (funcall predicate rec)))
+            (herdrel-state-terminals-list herdrel--state t)))
+
+(defun harqin--runtime-open (address &optional same-window)
+  "Attach to ADDRESS, optionally in the SAME-WINDOW."
+  (if same-window
+      (herdrel-open-terminal address :display-action '((display-buffer-same-window)))
+    (herdrel-open-terminal address)))
+
+(defun harqin--runtime-active-records ()
+  "Collect records for the native overview filters, or nil offline."
+  (when (herdrel-connected-p)
+    (seq-filter (lambda (rec)
+                  (herdrel-agents--agent-p rec herdrel-agents--show-all
+                                           herdrel-agents--show-finished))
+                (herdrel-state-terminals-list herdrel--state
+                                              (not herdrel-agents--show-finished)))))
+
+(defun harqin--runtime-groups (records now)
+  "Group RECORDS at NOW using Herdrel's priority and helper relationships."
+  (herdrel-agents--build-groups records now :grouping herdrel-agents--sort
+                               :include-all herdrel-agents--show-all
+                               :include-finished herdrel-agents--show-finished))
+
+(defun harqin--runtime-status (rec)
+  "Return canonical urgency and presentation fields for REC."
+  (let ((state (herdrel-agents--canonical-status rec)))
+    (list :state state :status-label (herdrel-agents--section-label state)
+          :status-face (herdrel-agents--section-face state))))
+
+(defun harqin--runtime-each-buffer (function)
+  "Call FUNCTION with each attached buffer and its current record."
+  (when (herdrel-connected-p)
+    (maphash (lambda (address buffer)
+               (when-let* (((buffer-live-p buffer))
+                           (rec (harqin--runtime-terminal address)))
+                 (funcall function buffer rec)))
+             herdrel--buffers)))
+
+(defun harqin--runtime-core-id ()
+  "Return the Core identity used to guard deferred operations."
+  herdrel--core-id)
+
+(defun harqin--connect-running-core ()
+  "Subscribe to an existing local Core. History also works offline."
+  (condition-case err
+      (progn
+        (require 'herdrel)
+        (unless (or (herdrel-connected-p) herdrel--manual-disconnect)
+          (when (zerop (call-process (herdrel-transport-find-hc) nil nil nil
+                                     "server" "status" "--json"))
+            (herdrel-ensure-connected))))
+    (error (message "Harqin Active unavailable · %s" (error-message-string err)))))
+
+(defun harqin--same-terminal-p (old current)
+  "Reject a reused Core address if the terminal identity or PID changed."
+  (cl-every (lambda (field) (equal (plist-get old field) (plist-get current field)))
+            '(:address :identity :pid)))
+
+(defun harqin--cli-name (rec)
+  "Recognize local CLI launches before their first Core status report."
+  (let ((name (herdrel-terminal-field rec 'agent)))
+    (seq-some
+     (lambda (program)
+       (when (stringp program)
+         (pcase (downcase (file-name-nondirectory program))
+           ("codex" "codex") ((or "agy" "antigravity") "agy")
+           ((or "claude" "claude-code" "claude code") "claude")
+           ((or "kiro" "kiro-cli") "kiro"))))
+     (list name (plist-get rec :template) (herdrel-terminal-field rec 'process)
+           (car (append (plist-get rec :argv) nil))))))
+
+(defun harqin--live-agent (rec)
+  (or (harqin--cli-name rec)
+      (and (herdrel-agents--agent-p rec)
+           (or (plist-get rec :template) (herdrel-terminal-field rec 'agent)))))
+
+(defun harqin--live-records ()
+  (when (and (featurep 'herdrel-ui) (herdrel-connected-p))
+    (seq-filter #'harqin--live-agent (herdrel-state-terminals-list herdrel--state t))))
+
+(defun harqin--local-terminal-p ()
+  "Return non-nil for the attached local Herdrel terminal in this buffer."
+  (and (derived-mode-p 'ghostel-mode)
+       (bound-and-true-p herdrel-vt--address)
+       (bound-and-true-p herdrel-vt--conn)
+       (eq herdrel-vt--conn herdrel--conn)
+       (herdrel-connected-p)
+       (not (herdrel-address-machine herdrel-vt--address))))
+
+(defun harqin--set-terminal-project (address id)
+  "Store the stable project ID on ADDRESS, or clear the label for nil."
+  (herdrel--rpc 'terminal.label
+                (list :terminal address :labels (list :herdrel.home-project (or id "")))))
+
+(defun harqin--create-terminal (project &rest args)
+  "Start a terminal with ARGS and record its logical PROJECT in Core.
+The stable ID lets the indexer inherit the project once a new CLI
+publishes its session ID.  A labeling failure must never rerun the CLI."
+  (let ((terminal (apply #'herdrel-create-terminal args)))
+    (when (and project (stringp (car-safe terminal)) (bufferp (cdr terminal)))
+      (condition-case err
+          (harqin--set-terminal-project (car terminal) project)
+        (error (message "Terminal opened, could not save project · %s"
+                        (error-message-string err)))))
+    terminal))
+
+(defun harqin--context-starting-p (err)
+  "Recognize only Core's explicit refusal before any text was entered."
+  (let ((data (alist-get 'jsonrpc-error-data (cdr err))))
+    (and (equal (alist-get 'jsonrpc-error-code (cdr err)) -32000)
+         (equal (plist-get data :kind) "unavailable")
+         (string-match-p "still starting" (or (alist-get 'jsonrpc-error-message (cdr err)) ""))
+         (string-prefix-p "nothing was typed" (or (plist-get data :hint) "")))))
+
+(defun harqin--send-context (terminal task)
+  "Send TASK to TERMINAL.  Retry one confirmed startup refusal, never a timeout."
+  (pcase-let* ((`(,address . ,buffer) terminal)
+               (connection herdrel--conn)
+               (record (harqin--runtime-terminal address))
+               (identity (plist-get record :identity))
+               (pid (plist-get record :pid))
+               (retry t))
+    (catch 'done
+      (while t
+        (condition-case err
+            (throw 'done (herdrel-send-text address task))
+          (jsonrpc-error
+           (unless (harqin--context-starting-p err)
+             (user-error "Context delivery to %s unconfirmed. Check the terminal before retrying (%s)"
+                         address (or (alist-get 'jsonrpc-error-message (cdr err)) "RPC failure")))
+           ;; Never force input through a login, trust prompt, or user draft.
+           (unless (and retry identity pid (sit-for 0.5)
+                        (eq connection herdrel--conn) (herdrel-connected-p)
+                        (buffer-live-p buffer)
+                        (with-current-buffer buffer
+                          (and (eq herdrel-vt--conn connection)
+                               (equal herdrel-vt--address address)
+                               (not herdrel-vt--last-user-input-time)))
+                        (let ((now (herdrel-state-terminal herdrel--state address)))
+                          (and (equal (plist-get now :state) "live")
+                               (equal (plist-get now :identity) identity)
+                               (equal (plist-get now :pid) pid))))
+             (user-error "Context not sent. Check %s for startup or authorization prompts" address))
+           (setq retry nil)))))))
+
+(provide 'harqin-runtime)
+;;; harqin-runtime.el ends here

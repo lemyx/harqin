@@ -16,23 +16,6 @@
 
 ;;; Agent launcher
 
-(defun harqin--set-terminal-project (address id)
-  "Store the stable project ID on ADDRESS, or clear the label for nil."
-  (herdrel--rpc 'terminal.label
-                (list :terminal address :labels (list :herdrel.home-project (or id "")))))
-
-(defun harqin--create-terminal (project &rest args)
-  "Start a terminal with ARGS and record its logical PROJECT in Core.
-The stable ID lets the indexer inherit the project once a new CLI
-publishes its session ID.  A labeling failure must never rerun the CLI."
-  (let ((terminal (apply #'herdrel-create-terminal args)))
-    (when (and project (stringp (car-safe terminal)) (bufferp (cdr terminal)))
-      (condition-case err
-          (harqin--set-terminal-project (car terminal) project)
-        (error (message "Terminal opened, could not save project · %s"
-                        (error-message-string err)))))
-    terminal))
-
 (defun harqin--launch-argv (spec program args)
   "Apply the launch policy for SPEC to PROGRAM and ARGS only at startup."
   (cons program
@@ -154,9 +137,8 @@ ACTION overrides the start commands.  METHOD maps agent IDs to hints."
   "Return the terminal at point in the dashboard's Active buffer."
   (when-let* (((buffer-live-p harqin--active-home))
               ((not harqin--project-focus))
-              (addr (get-text-property (line-beginning-position) 'herdrel-address))
-              (herdrel--state))
-    (herdrel-state-terminal herdrel--state addr)))
+              (addr (get-text-property (line-beginning-position) 'herdrel-address)))
+    (harqin--runtime-terminal addr)))
 
 (defun harqin--start-context ()
   "Capture the dashboard selection for the lifetime of the agent menu."
@@ -223,45 +205,6 @@ settings.  Fork commands must never identify their parent as live."
           (fork (harqin--launch agent cwd (plist-get row :sid) nil t))
           (t (harqin--launch agent cwd nil (plist-get row :uid))))))
 
-(defun harqin--context-starting-p (err)
-  "Recognize only Core's explicit refusal before any text was entered."
-  (let ((data (alist-get 'jsonrpc-error-data (cdr err))))
-    (and (equal (alist-get 'jsonrpc-error-code (cdr err)) -32000)
-         (equal (plist-get data :kind) "unavailable")
-         (string-match-p "still starting" (or (alist-get 'jsonrpc-error-message (cdr err)) ""))
-         (string-prefix-p "nothing was typed" (or (plist-get data :hint) "")))))
-
-(defun harqin--send-context (terminal task)
-  "Send TASK to TERMINAL.  Retry one confirmed startup refusal, never a timeout."
-  (pcase-let* ((`(,address . ,buffer) terminal)
-               (connection herdrel--conn)
-               (record (and herdrel--state (herdrel-state-terminal herdrel--state address)))
-               (identity (plist-get record :identity))
-               (pid (plist-get record :pid))
-               (retry t))
-    (catch 'done
-      (while t
-        (condition-case err
-            (throw 'done (herdrel-send-text address task))
-          (jsonrpc-error
-           (unless (harqin--context-starting-p err)
-             (user-error "Context delivery to %s unconfirmed. Check the terminal before retrying (%s)"
-                         address (or (alist-get 'jsonrpc-error-message (cdr err)) "RPC failure")))
-           ;; Never force input through a login, trust prompt, or user draft.
-           (unless (and retry identity pid (sit-for 0.5)
-                        (eq connection herdrel--conn) (herdrel-connected-p)
-                        (buffer-live-p buffer)
-                        (with-current-buffer buffer
-                          (and (eq herdrel-vt--conn connection)
-                               (equal herdrel-vt--address address)
-                               (not herdrel-vt--last-user-input-time)))
-                        (let ((now (herdrel-state-terminal herdrel--state address)))
-                          (and (equal (plist-get now :state) "live")
-                               (equal (plist-get now :identity) identity)
-                               (equal (plist-get now :pid) pid))))
-             (user-error "Context not sent. Check %s for startup or authorization prompts" address))
-           (setq retry nil)))))))
-
 (defun harqin--launch (agent dir &optional sid transfer-uid fork)
   "Resume SID, explicitly FORK a native session, or transfer TRANSFER-UID."
   (require 'herdrel)
@@ -280,12 +223,9 @@ settings.  Fork commands must never identify their parent as live."
          (root (herdrel-project-root)))
     (herdrel-ensure-connected)
     (let ((live (and sid (not fork)
-                     (seq-find
-                      (lambda (rec)
-                        (and (not (herdrel-address-machine (plist-get rec :address)))
-                             (equal sid (harqin--resume-id rec agent))))
-                      (herdrel-state-terminals-list herdrel--state t)))))
-      (if live (herdrel-open-terminal (plist-get live :address))
+                     (harqin--runtime-find-local
+                      (lambda (rec) (equal sid (harqin--resume-id rec agent)))))))
+      (if live (harqin--runtime-open (plist-get live :address))
         (let* ((plan (when transfer-uid
                        (with-temp-message
                            (format "Preparing history for %s…" (cadr spec))
@@ -434,12 +374,9 @@ settings.  Fork commands must never identify their parent as live."
   "Reconnect the actual owner when it is a local Herdrel terminal."
   (require 'herdrel)
   (herdrel-ensure-connected)
-  (if-let* ((live (seq-find
-                   (lambda (rec)
-                     (and (not (herdrel-address-machine (plist-get rec :address)))
-                          (harqin--terminal-writer-p rec (plist-get row :agent) writer)))
-                   (herdrel-state-terminals-list herdrel--state t))))
-    (herdrel-open-terminal (plist-get live :address))
+  (if-let* ((live (harqin--runtime-find-local
+                   (lambda (rec) (harqin--terminal-writer-p rec (plist-get row :agent) writer)))))
+    (harqin--runtime-open (plist-get live :address))
     (transient-setup 'harqin--busy nil nil :scope row)))
 
 (defun harqin-resume (&optional row target)
@@ -450,12 +387,11 @@ settings.  Fork commands must never identify their parent as live."
     (cond ((plist-get item :temporary)
            (let* ((rec (plist-get item :live))
                   (addr (plist-get rec :address))
-                  (current (and (herdrel-connected-p) (herdrel-state-terminal herdrel--state addr))))
+                  (current (harqin--runtime-current addr)))
              (unless (and (equal (plist-get current :state) "live")
-                          (equal (plist-get current :identity) (plist-get rec :identity))
-                          (equal (plist-get current :pid) (plist-get rec :pid)))
+                          (harqin--same-terminal-p rec current))
                (user-error "This terminal changed or closed. Refresh with g"))
-             (herdrel-open-terminal addr)))
+             (harqin--runtime-open addr)))
           (owner (harqin--in-use item owner))
           ((harqin--native-p item agent)
            (harqin--launch agent (plist-get item :cwd) (plist-get item :sid)))

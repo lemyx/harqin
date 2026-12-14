@@ -162,9 +162,7 @@ screen repaint is deferred, never protocol replies or terminal input."
            (boundp 'ghostel-timer-delay)
            (bound-and-true-p herdrel-vt--address)
            (harqin--local-terminal-p)
-           herdrel--state
-           (equal "agy" (harqin--cli-name
-                         (herdrel-state-terminal herdrel--state herdrel-vt--address))))
+           (equal "agy" (harqin--cli-name (harqin--runtime-terminal herdrel-vt--address))))
       (let ((ghostel-immediate-redraw-interval 0)
             (ghostel-timer-delay (min 0.016 ghostel-timer-delay)))
         (funcall write-output bytes no-reply))

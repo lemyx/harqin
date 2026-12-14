@@ -13,11 +13,11 @@
 (defun harqin--active-row (rec)
   "Build a dashboard row for REC.  Only use an exact History match for titles."
   (let* ((addr (plist-get rec :address))
-         (agent (or (harqin--live-agent rec) (herdrel-terminal-field rec 'program) "Shell"))
-         (state (herdrel-agents--canonical-status rec)))
-    (append (list :uid addr :live rec :agent agent :state state
+         (agent (or (harqin--live-agent rec) (herdrel-terminal-field rec 'program) "Shell")))
+    (append (list :uid addr :live rec :agent agent
                   :project (or (herdrel-terminal-field rec 'group) "Ungrouped")
                   :cwd (or (herdrel-terminal-cwd rec) ""))
+            (harqin--runtime-status rec)
             (harqin--task-details rec agent harqin--active-home))))
 
 (defun harqin--task-help (row)
@@ -30,7 +30,7 @@
                  (concat "Terminal · " manual))
                (when-let* ((title (plist-get row :session))) (concat "Session · " title))
                (concat "ID · " (plist-get row :uid) " · " (plist-get row :project))
-               (herdrel--nonempty (plist-get row :cwd))))
+               (harqin--nonempty (plist-get row :cwd))))
    "\n"))
 
 (defun harqin--active-label (id)
@@ -47,7 +47,7 @@
                   (list (plist-get row :uid) (plist-get row :agent) (harqin--agent row)
                         (plist-get row :title) (or (plist-get row :manual) "")
                         (or (plist-get row :session) "") (plist-get row :project) (plist-get row :cwd)
-                        (herdrel-agents--section-label (plist-get row :state))) " ")))))
+                        (plist-get row :status-label)) " ")))))
 
 (defun harqin--active-lines (model by-addr reveal)
   "Flatten native MODEL into section and terminal rows from BY-ADDR.
@@ -89,11 +89,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
 
 (defun harqin--active-model (now reveal)
   "Return rail counts and visible rows at NOW.  Unfold the path to REVEAL."
-  (let* ((all (and (herdrel-connected-p) herdrel--state
-                   (herdrel-state-terminals-list herdrel--state (not herdrel-agents--show-finished))))
-         (records (seq-filter (lambda (rec)
-                                (herdrel-agents--agent-p rec herdrel-agents--show-all
-                                                         herdrel-agents--show-finished)) all))
+  (let* ((records (harqin--runtime-active-records))
          (rows (mapcar #'harqin--active-row records))
          (by-addr (make-hash-table :test 'equal))
          (counts (make-hash-table :test 'equal))
@@ -118,10 +114,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
     ;; Keep an empty selection explicit when a terminal exits during navigation.
     (when (and (stringp harqin--project) (not (gethash harqin--project counts)))
       (push harqin--project names))
-    (let ((model (herdrel-agents--build-groups
-                  (nreverse visible) now :grouping herdrel-agents--sort
-                  :include-all herdrel-agents--show-all
-                  :include-finished herdrel-agents--show-finished)))
+    (let ((model (harqin--runtime-groups (nreverse visible) now)))
       (setq items (harqin--active-lines model by-addr reveal)))
     (list :rows items
           :rail (append (list (cons nil total) (cons 'needs needs))
@@ -142,7 +135,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
 
 (defun harqin--active-cells (columns &optional row now)
   "Insert column titles or ROW, using NOW for status ages."
-  (let* ((rec (plist-get row :live)) (state (plist-get row :state))
+  (let* ((rec (plist-get row :live))
          (gap (if (display-graphic-p) 2 3)))
     (pcase-dolist (`(,name ,col ,span) columns)
       (unless (equal name (caar columns)) (harqin--divider col gap))
@@ -150,15 +143,15 @@ Keep children that need input visible.  REVEAL opens just the target path."
        ((null row) (insert (propertize name 'face 'bold)))
        ((equal name "STATUS")
         (insert (propertize (concat (if (herdrel-terminal-pinned-p rec) "★ " "● ")
-                                    (herdrel-agents--section-label state))
-                            'face (herdrel-agents--section-face state))))
+                                    (plist-get row :status-label))
+                            'face (plist-get row :status-face))))
        ((equal name "TASK")
         (insert (harqin--history-icon row))
         (harqin--place (+ col 4))
         (let ((addr (plist-get row :uid)))
           (harqin--button
            (harqin--clean (concat (plist-get row :prefix) (plist-get row :title)) (- span 4))
-           (lambda () (herdrel-open-terminal addr)) 'default
+           (lambda () (harqin--runtime-open addr)) 'default
            (harqin--task-help row)))
         (harqin--place (1- harqin--width)))
        (t
@@ -306,7 +299,7 @@ Also update the local alias for an exact History match.  Ignore marks."
          (addr (plist-get row :uid))
          (uid (plist-get row :history-uid))
          (home harqin--active-home)
-         (core herdrel--core-id)
+         (core (harqin--runtime-core-id))
          (identity (plist-get rec :identity))
          (created (plist-get rec :created_ms))
          (pid (plist-get rec :pid))
@@ -320,9 +313,8 @@ Also update the local alias for an exact History match.  Ignore marks."
         (user-error "Use a single line for the task name"))
       ;; While the minibuffer was open, the list may have reordered or the
       ;; address may have been reused.  Never resolve the target by point again.
-      (let ((current (and (herdrel-connected-p) herdrel--state
-                          (herdrel-state-terminal herdrel--state addr))))
-        (unless (and (equal core herdrel--core-id)
+      (let ((current (harqin--runtime-current addr)))
+        (unless (and (equal core (harqin--runtime-core-id))
                      (equal (plist-get current :state) "live")
                      (equal identity (plist-get current :identity))
                      (equal created (plist-get current :created_ms))
@@ -379,7 +371,7 @@ Also update the local alias for an exact History match.  Ignore marks."
                        (when-let* ((row (harqin--at-point t)) ((harqin--active-markable-p row)))
                          (list (plist-get row :uid))))))
       (mapcar (lambda (addr)
-                (cons addr (plist-get (herdrel-state-terminal herdrel--state addr) :created_ms)))
+                (cons addr (plist-get (harqin--runtime-terminal addr) :created_ms)))
               addresses))))
 
 (defun harqin--active-apply (action)
@@ -390,7 +382,7 @@ Also update the local alias for an exact History match.  Ignore marks."
     (herdrel-ensure-connected)
     (pcase-dolist (`(,addr . ,created) targets)
       (condition-case err
-          (let ((rec (herdrel-state-terminal herdrel--state addr)))
+          (let ((rec (harqin--runtime-terminal addr)))
             (unless (and (equal (plist-get rec :state) "live")
                          (equal created (plist-get rec :created_ms)))
               (user-error "Terminal changed or exited"))
