@@ -25,6 +25,9 @@ Harqin 是 [Herdrel](https://github.com/ChyuWei/herdrel) 的 Emacs 扩展。底�
 >
 > 下方示例将 `harqin-yolo-agents` 设为 `nil` 以沿用 CLI 自身的权限设置。请在首次启动 Agent 前完成配置。只有在可信且另有隔离的环境中才考虑开启 [YOLO](#启动权限) 模式。
 
+> [!NOTE]
+> **Linux PGTK 用户请留意输入法设置。** 启用 Harqin 后，整个图形版 Emacs 默认停用 GTK 系统输入法，包括普通编辑缓冲区。Emacs-Rime 等内部输入法仍可使用。要保留系统输入法，请参阅 [Linux 输入法](#linux-输入法) 设置。
+
 ### 运行条件
 
 | 用途 | 需要准备 |
@@ -243,6 +246,25 @@ Active 显示 Core 中仍在运行的 Agent，包括空闲终端。置顶任务�
 | `harqin-enable-icons` | `t` | 显示本地 SVG 图标，不支持时使用文字 |
 | `harqin-enable-jump` | `t` | 用 Avy 为项目、会话和终端生成跳转标签 |
 | `harqin-enable-meow` | `nil` | 为已启用 Meow 的终端增加普通模式导航 |
+| `harqin-disable-system-input-method` | `t` | 在 Linux PGTK 的所有图形窗口中停用系统输入法，保留 Emacs 内部输入法 |
+
+### Linux 输入法
+
+执行 `M-: window-system RET` 查看当前图形后端。是否支持动态切换取决于 Emacs 的构建方式，同一台 X11 桌面可以运行不同的 Emacs 后端。
+
+- **PGTK** 返回值为 `pgtk` 时，Wayland 和 X11 都支持动态切换。启用 `harqin-global-mode` 会停用现有及后续图形连接的 GTK 输入上下文。直接执行 `M-x harqin` 也会启用全局模式。关闭 Home 窗口不会关闭该模式。
+- **原生 X11** 返回值为 `x` 时，Harqin 不改动输入法。如需停用 XIM，可用 `emacs -xrm 'Emacs.useXIM: false'` 启动新进程，并保持 `x-gtk-use-native-input` 的默认设置（值为 `nil` 即可）。去掉启动参数并重启可恢复。已运行的 daemon 需要重启，单独新建客户端窗口无效。
+- **终端版、其他系统和其他应用** 保持原有行为。Harqin 不修改桌面输入法服务、环境变量或 X 资源文件。
+
+要让 PGTK 继续使用系统输入法，在初始化文件中加入以下设置。已有会话中直接求值也会生效。将值改回 `t` 可再次停用 GTK 输入。
+
+```elisp
+(setq harqin-disable-system-input-method nil)
+```
+
+关闭选项或全局模式时，Harqin 根据 `pgtk-use-im-context-on-new-connection` 的配置恢复输入。它会保留启用期间通过 `pgtk-use-im-context` 手动指定的状态。Emacs 没有提供查询单个连接原状态的接口。如果你在加载 Harqin 前已单独关闭某个连接的输入法，请将上述选项设为 `nil` 以继续自行管理。
+
+在普通编辑缓冲区按 `C-\` 切换已配置的 Emacs 内部输入法。可用 `M-x set-input-method` 选择已安装的 Rime 或其他输入法。
 
 ### 启动权限
 
