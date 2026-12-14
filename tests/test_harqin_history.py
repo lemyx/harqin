@@ -147,6 +147,17 @@ assert not sys.stdin.read()
                 with self.assertRaises(subprocess.CalledProcessError):
                     self.call(*args)
 
+        self.write(".gemini/antigravity-cli/brain/new-id/.system_generated/logs/transcript.jsonl",
+                   [{"type": "USER_INPUT", "content": "branch"}])
+        self.write(".kiro/sessions/new-id.jsonl", [{"kind": "user", "data": {"content": "branch"}}])
+        self.write(".kiro/sessions/new-id.json", [{}])
+        self.call("sync")
+        rows = self.call("dashboard", "branch")["rows"]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row["fork_parent"], row["agent"] + ":original")
+            self.assertGreater(row["created"], 0)
+
     def test_sources(self):
         self.write(".claude/projects/test/chat.jsonl", [
             {"type": "user", "message": {"content": "hello"}, "cwd": "/work"},
@@ -173,6 +184,7 @@ assert not sys.stdin.read()
         self.assertEqual(self.call("sync")["changed"], 0)
         rows = self.call("list")
         self.assertEqual(len(rows), 6)
+        self.assertFalse(any("fork_parent" in r for r in self.call("dashboard")["rows"]))
         self.assertEqual(set(r["agent"] for r in rows),
                          {"codex", "kiro", "claude", "agy", "agy-desktop"})
         self.assertFalse(self.call("list", "private"))
@@ -781,7 +793,8 @@ with sqlite3.connect(root / 'state_5.sqlite') as db:
         self.call("alias", "Parent title", parent)
         for sid, origin in [(child, SID), (grandchild, child)]:
             self.write(self.codex.with_name(f"rollout-{sid}.jsonl"), [
-                {"type": "session_meta", "payload": {"id": sid, "forked_from_id": origin}},
+                {"type": "session_meta", "payload": {"id": sid, "forked_from_id": origin,
+                                                     "timestamp": "2026-01-01T00:00:00.123Z"}},
                 {"type": "event_msg", "payload": {"type": "user_message", "message": "branch"}}])
         self.call("sync")
 
@@ -810,9 +823,11 @@ with sqlite3.connect(root / 'state_5.sqlite') as db:
         # Clearing the relation cache emulates an upgrade with unchanged stamps.
         database = self.root / ".local/share/herdrel-home/history.sqlite3"
         with closing(sqlite3.connect(database)) as db, db:
-            db.execute("DELETE FROM codex_forks")
+            db.execute("DROP TABLE codex_forks")
+            db.execute("CREATE TABLE codex_forks (uid TEXT PRIMARY KEY, parent TEXT NOT NULL)")
         self.assertEqual(self.call("sync")["changed"], 0)
         self.assertEqual(rows()[child]["fork_parent"], parent)
+        self.assertEqual(rows()[child]["created"], 1767225600.123)
 
     def test_fork_backup_and_missing_parent(self):
         child = "dddddddd-1234-1234-1234-123456789abc"

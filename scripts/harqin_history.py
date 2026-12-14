@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Local transcript library for the Harqin Emacs home buffer (Python 3.9+)."""
 import contextlib
+from datetime import datetime
 import gzip
 import json
 import os
@@ -39,7 +40,18 @@ def connect():
     db.execute("CREATE TABLE IF NOT EXISTS codex_internal (sid TEXT PRIMARY KEY)")
     db.execute("""CREATE TABLE IF NOT EXISTS codex_forks (
         uid TEXT PRIMARY KEY REFERENCES sessions(uid) ON DELETE CASCADE,
-        parent TEXT NOT NULL)""")
+        parent TEXT NOT NULL, created REAL)""")
+    if "created" not in {r[1] for r in db.execute("PRAGMA table_info(codex_forks)")}:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if "created" not in {r[1] for r in db.execute("PRAGMA table_info(codex_forks)")}:
+                db.execute("ALTER TABLE codex_forks ADD COLUMN created REAL")
+    # ACP returns the child ID before its transcript can be indexed.
+    db.execute("""CREATE TABLE IF NOT EXISTS acp_forks (
+        uid TEXT PRIMARY KEY, parent TEXT NOT NULL, created REAL)""")
+    db.execute("""CREATE TEMP VIEW session_forks AS
+        SELECT uid,parent,created FROM codex_forks UNION ALL
+        SELECT uid,parent,created FROM acp_forks""")
     projects.setup(db)
     return db
 
@@ -154,6 +166,19 @@ class CodexPage(NamedTuple):
     legacy_id: str
     archived: bool
     fork_parent: Optional[str]
+    created: Optional[float]
+
+
+def creation_time(value):
+    """Accept Unix seconds or milliseconds and timezone-aware ISO timestamps."""
+    if isinstance(value, str):
+        with contextlib.suppress(ValueError, OverflowError, OSError):
+            date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if date.tzinfo:
+                return date.timestamp()
+    elif type(value) in (float, int) and 0 <= value < 10**14:
+        return value / 1000 if value >= 10**11 else value
+    return None
 
 
 def codex_is_internal(thread_source, source):
@@ -172,7 +197,7 @@ def codex_is_internal(thread_source, source):
 
 
 def codex_index(root):
-    titles, current, internal = {}, {}, set()
+    titles, current, internal, created = {}, {}, set(), {}
     index = root / "session_index.jsonl"
     if index.is_file():
         titles.update((r.get("id"), r.get("thread_name")) for r in records(index))
@@ -180,22 +205,25 @@ def codex_index(root):
         with contextlib.suppress(sqlite3.Error), reader(state) as db:
             columns = {r[1] for r in db.execute("PRAGMA table_info(threads)")}
             fields = [k if k in columns else "NULL"
-                      for k in ("title", "rollout_path", "thread_source", "source")]
-            for sid, title, path, kind, source in db.execute(
+                      for k in ("title", "rollout_path", "thread_source", "source", "created_at_ms", "created_at")]
+            for sid, title, path, kind, source, millis, seconds in db.execute(
                     "SELECT id," + ",".join(fields) + " FROM threads"):
                 if codex_is_internal(kind, source):
                     internal.add(sid)
+                timestamp = creation_time(millis if millis is not None else seconds)
+                if timestamp is not None:
+                    created.setdefault(sid, timestamp)
                 if title:
                     titles.setdefault(sid, title)
                 if path:
                     current.setdefault(sid, Path(path))
-    return titles, current, internal
+    return titles, current, internal, created
 
 
 def codex_sources(db, warnings):
     """Group user rollouts and identify internal threads across all pages."""
     root = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
-    titles, current, internal = codex_index(root)
+    titles, current, internal, created = codex_index(root)
     internal.update(sid for sid, in db.execute("SELECT sid FROM codex_internal"))
     by_path = {path: sid for sid, path in current.items()}
     groups = {}
@@ -232,8 +260,11 @@ def codex_sources(db, warnings):
                     parent = meta.get("forked_from_id")
                     if not isinstance(parent, str) or not ID.fullmatch(parent) or parent == sid:
                         parent = None
+                    timestamp = created.get(sid)
+                    if timestamp is None:
+                        timestamp = creation_time(meta.get("timestamp") or first.get("timestamp"))
                     pages[key] = CodexPage(path, start, match[2] or match[1],
-                                           folder == "archived_sessions", parent)
+                                           folder == "archived_sessions", parent, timestamp)
             except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError) as exc:
                 warnings.append("codex " + type(exc).__name__)
     threads = []
@@ -475,9 +506,11 @@ def sync_codex_forks(db, threads, internal):
         parents = {p.fork_parent for p in pages if p.fork_parent}
         uid = "codex:" + sid
         if len(parents) == 1 and not parents.intersection(internal):
-            db.execute("""INSERT INTO codex_forks VALUES (?,?)
-                          ON CONFLICT(uid) DO UPDATE SET parent=excluded.parent
-                          WHERE parent!=excluded.parent""", (uid, "codex:" + parents.pop()))
+            db.execute("""INSERT INTO codex_forks VALUES (?,?,?)
+                          ON CONFLICT(uid) DO UPDATE SET parent=excluded.parent,
+                          created=excluded.created
+                          WHERE parent!=excluded.parent OR created IS NOT excluded.created""",
+                       (uid, "codex:" + parents.pop(), pages[0].created))
         else:
             db.execute("DELETE FROM codex_forks WHERE uid=?", (uid,))
 
@@ -557,8 +590,8 @@ def backup(db, path=None):
     path = Path(path) if path else folder / (time.strftime("%Y%m%d-%H%M%S") +
                                              "-%06d.json.gz" % (time.time_ns() % 1000000))
     rows = [dict(row) for row in db.execute(
-        "SELECT agent,sid,cwd,updated,title,alias,archived,body,parent AS fork_parent "
-        "FROM sessions LEFT JOIN codex_forks USING(uid)")]
+        "SELECT agent,sid,cwd,updated,title,alias,archived,body,parent AS fork_parent,created "
+        "FROM sessions LEFT JOIN session_forks USING(uid)")]
     for row in rows:
         row["body"] = json.loads(row["body"])
     with gzip.open(path, "xt", encoding="utf8") as out:
@@ -607,11 +640,15 @@ def restore(db, path):
             if not current or (not current["native"] and current["updated"] < row["updated"]):
                 store(db, agent, sid, row["cwd"], row["updated"], row["title"],
                       body, "", False, row["archived"])
-            if not current and agent == "codex" and row.get("fork_parent"):
+            if not current and agent in ("codex", "agy", "kiro") and row.get("fork_parent"):
                 parent = row["fork_parent"]
                 check_uid(parent)
-                if parent.startswith("codex:") and parent != uid and parent[6:] not in internal:
-                    db.execute("INSERT INTO codex_forks VALUES (?,?)", (uid, parent))
+                if parent.startswith(agent + ":") and parent != uid:
+                    values = (uid, parent, creation_time(row.get("created")))
+                    if agent != "codex":
+                        db.execute("INSERT OR IGNORE INTO acp_forks VALUES (?,?,?)", values)
+                    elif parent[6:] not in internal:
+                        db.execute("INSERT INTO codex_forks VALUES (?,?,?)", values)
             db.execute("UPDATE sessions SET alias=?,archived=? WHERE uid=?",
                        (row["alias"], row["archived"], uid))
         for args in rebuilt:
@@ -988,6 +1025,7 @@ def delete_one(db, uid, desktop_confirmed):
         except FileNotFoundError:
             continue
         raise DeleteFailure("Native session files remain. Harqin entry retained")
+    db.execute("DELETE FROM acp_forks WHERE uid=?", (uid,))
     db.execute("DELETE FROM session_projects WHERE uid=?", (uid,))
     db.execute("DELETE FROM sessions WHERE uid=?", (uid,))
 
@@ -1038,7 +1076,12 @@ def run(db, op, args):
         return owner("codex", *args) if op == "codex-writer" else owner(*args)
     if op == "fork":
         from harqin_sessions import acp_fork
-        return acp_fork(*args)
+        child = acp_fork(*args)
+        agent, parent = args[:2]
+        with db:
+            db.execute("INSERT OR IGNORE INTO acp_forks VALUES (?,?,?)",
+                       (agent + ":" + child, agent + ":" + parent, time.time()))
+        return child
     if op == "sync":
         return sync(db)
     if op in ("sync-home", "owners"):

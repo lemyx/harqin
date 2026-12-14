@@ -124,26 +124,59 @@
         (princ (format "No linked folders.  New sessions use\n  %s\n" (plist-get p :scratch))))
       (princ "\n* Default folder   M-x harqin-project-menu   a Link   d Unlink   s Set default\n"))))
 
-(defun harqin--assign-session (row id)
+(defun harqin--assignment-terminal (live)
+  "Return the current terminal only while it still matches LIVE."
+  (let ((address (plist-get live :address)))
+    (when (herdrel-address-machine address)
+      (user-error "Only local sessions can be assigned"))
+    (let ((rec (herdrel-state-terminal herdrel--state address)))
+      (unless (and (equal (plist-get rec :state) "live")
+                   (equal (plist-get rec :identity) (plist-get live :identity))
+                   (equal (plist-get rec :created_ms) (plist-get live :created_ms))
+                   (equal (plist-get rec :pid) (plist-get live :pid)))
+        (user-error "Terminal changed. Refresh with g"))
+      rec)))
+
+(defun harqin--write-session-project (row id)
   "Set project ID on ROW without moving the transcript or changing its cwd."
-  (let ((live (plist-get row :live)))
-    ;; Supersede a previous launch label as well as the durable assignment.
-    ;; Otherwise the next index pass could bring it back after Auto match.
-    (when (and live (or (plist-get row :temporary) (harqin--label-project live)))
-      (when (herdrel-address-machine (plist-get live :address))
-        (user-error "Only local sessions can be assigned"))
-      (let ((rec (herdrel-state-terminal herdrel--state (plist-get live :address))))
-        (unless (and (equal (plist-get rec :state) "live")
-                     (equal (plist-get rec :identity) (plist-get live :identity))
-                     (equal (plist-get rec :pid) (plist-get live :pid)))
-          (user-error "Terminal changed. Refresh with g"))
-        (harqin--set-terminal-project (plist-get live :address)
-                                    (unless (equal id "auto") id))))
+  (let* ((live (plist-get row :live))
+         (rec (and live (harqin--assignment-terminal live)))
+         (previous (and rec (harqin--label-project rec)))
+         (label (unless (equal id "auto") id)))
+    ;; Supersede the launch label so a later scan cannot reclaim the session.
+    (when (or previous (plist-get row :temporary))
+      (harqin--set-terminal-project (plist-get live :address) label))
     (unless (plist-get row :temporary)
-      (harqin--call "project-assign" (plist-get row :uid) id))
-    (harqin--list)
-    (message "%s" (if (equal id "auto") "Restored automatic project matching"
-                    (format "Moved to %s" (harqin--project-name id))))))
+      (condition-case err
+          (harqin--call "project-assign" (plist-get row :uid) id)
+        (error
+         ;; Undo our label only if the terminal and label are still ours.
+         (when (and previous (equal label (harqin--label-project
+                                           (harqin--assignment-terminal live))))
+           (harqin--set-terminal-project (plist-get live :address) previous))
+         (signal (car err) (cdr err)))))))
+
+(defun harqin--assign-session (row id)
+  (harqin--write-session-project row id)
+  (harqin--list)
+  (message "%s" (if (equal id "auto") "Restored automatic project matching"
+                  (format "Moved to %s" (harqin--project-name id)))))
+
+(defun harqin--move-marked (rows id)
+  "Move the snapshot ROWS to ID, keeping unfinished marks even on quit."
+  (let ((moved 0) failure)
+    (unwind-protect
+        (dolist (row rows)
+          (condition-case err
+              (progn
+                (harqin--write-session-project row id)
+                (remhash (plist-get row :uid) harqin--marks)
+                (cl-incf moved))
+            (error (setq failure (error-message-string err)))))
+      (harqin--list))
+    (message "Moved %d to %s%s" moved (harqin--project-name id)
+             (if failure (format " · %d failed · %s" (- (length rows) moved) failure)
+               ""))))
 
 (defun harqin--project-menu-row ()
   "Select the same session in History when entering Projects from Active."
@@ -167,19 +200,31 @@
   (or (transient-scope 'harqin-project-menu) (harqin--at-point)))
 
 (defun harqin-project-move ()
-  "Move the selected session to an existing or new topic."
+  "Move marked sessions or the current session to an existing or new topic."
   (interactive)
-  (let* ((row (harqin--project-target))
+  (when harqin--project-focus (user-error "Select a project first"))
+  ;; The Session menu can be opened from Active with an explicit target.
+  (let* ((count (if (transient-scope 'harqin-project-menu) 0
+                  (hash-table-count harqin--marks)))
+         (rows (when (> count 0)
+                 (seq-filter (lambda (r) (gethash (plist-get r :uid) harqin--marks))
+                             (harqin--history))))
+         (row (when (zerop count) (harqin--project-target)))
+         (prompt (cond ((/= count (length rows)) (user-error "Selection changed. Refresh with g"))
+                       (rows (format "Move %d marked sessions to · " count))
+                       (t "Move session to · ")))
          (choices (mapcar (lambda (id) (cons (harqin--project-name id) id))
                           (cdr harqin--project-ids)))
          (create (let ((label "+ Create project…"))
                    (while (assoc label choices) (setq label (concat "+" label)))
                    label))
-         (name (completing-read "Move session to · " (append choices (list create)) nil t))
+         (name (completing-read prompt (append choices (list create)) nil t))
          (id (if (equal name create)
                  (plist-get (harqin--call "project-create" (read-string "Project name · ")) :id)
                (cdr (assoc name choices)))))
-    (when id (harqin--assign-session row id))))
+    (when id
+      (if rows (harqin--move-marked rows id)
+        (harqin--assign-session row id)))))
 
 (defun harqin--project-unassign ()
   "Keep the session in Inbox even when a workspace matches."
