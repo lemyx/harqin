@@ -10,6 +10,7 @@
 (require 'harqin-core)
 (require 'harqin-history)
 (require 'harqin-agent)
+(require 'harqin-preview)
 
 (declare-function harqin--active-project-name "harqin-dashboard" (rec))
 (declare-function harqin--focus-sessions "harqin-dashboard" ())
@@ -47,6 +48,7 @@
 (defun harqin-show-history ()
   (interactive)
   (when harqin--active-home
+    (harqin--preview-clear)
     (if (buffer-live-p harqin--active-home)
         (let ((addr (plist-get (harqin--active-record) :address)))
           (switch-to-buffer harqin--active-home)
@@ -190,6 +192,7 @@ Format a copy of REC so Core keeps its original labels and ADDRESS."
 
 (defun harqin--reconnect ()
   (interactive)
+  (harqin--preview-clear)
   (unwind-protect
       (harqin--runtime-reconnect)
     (harqin--render)))

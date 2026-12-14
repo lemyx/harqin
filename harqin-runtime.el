@@ -40,6 +40,29 @@ The previous snapshot survives unexpected loss until reconnection."
   "Return the current record for ADDRESS only with an active subscription."
   (and (herdrel-connected-p) (herdrel-state-terminal herdrel--state address)))
 
+(defun harqin--runtime-screen-key (rec)
+  "Identify REC within one connection, rejecting stale terminal addresses."
+  (let* ((address (plist-get rec :address))
+         (current (harqin--runtime-current address)))
+    (when (and current (harqin--same-terminal-p rec current)
+               (equal (plist-get rec :created_ms) (plist-get current :created_ms)))
+      (list herdrel--conn address (plist-get rec :identity) (plist-get rec :pid)
+            (plist-get rec :created_ms) (plist-get rec :state)))))
+
+(defun harqin--runtime-read-screen (address callback)
+  "Request only ADDRESS's screen and call CALLBACK with plain text or nil.
+Never attach, scroll through application history, or retry a failed read."
+  (let ((fail (lambda (&rest _) (funcall callback nil))))
+    (condition-case nil
+        (herdrel-rpc-async-request
+         herdrel--conn 'terminal.read (list :terminal address :lines 0)
+         :timeout 3 :timeout-fn fail :error-fn fail
+         :success-fn (lambda (result)
+                       (let ((text (plist-get result :text)))
+                         (funcall callback (and (stringp text)
+                                                (substring-no-properties text))))))
+      (error (funcall fail)))))
+
 (defun harqin--runtime-find-local (predicate)
   "Find a local live record matching PREDICATE after explicit connection."
   (seq-find (lambda (rec)

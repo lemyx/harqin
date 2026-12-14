@@ -195,6 +195,9 @@ screen repaint is deferred, never protocol replies or terminal input."
   (remove-variable-watcher 'harqin-disable-system-input-method #'harqin--im-option-changed)
   (harqin--im-stop)
   (harqin--active-timer nil)
+  (when-let* ((active (get-buffer harqin--active-buffer)))
+    (with-current-buffer active
+      (when harqin-active-preview-mode (harqin-active-preview-mode -1))))
   (remove-hook 'emacs-startup-hook #'harqin--startup)
   (dolist (hook harqin--hooks) (remove-hook (car hook) (cdr hook)))
   (dolist (entry harqin--advice) (advice-remove (car entry) (nth 2 entry)))

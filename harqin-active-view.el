@@ -175,7 +175,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
               (harqin--header-line "  m Mark  u Unmark  U Clear  * All  ? Actions  TAB History")))
      (t
       (harqin--header-line
-       (concat "  RET Open  o Observe  R Rename  n New  N Duplicate  / Search"
+       (concat "  RET Open  v Preview  o Observe  R Rename  n New  N Duplicate  / Search"
                (when harqin-enable-jump "  f Jump")
                "  s " (capitalize (symbol-name herdrel-agents--sort))
                "  ? Menu  TAB History  m Mark  p Projects  z Fold"
@@ -260,7 +260,8 @@ Keep children that need input visible.  REVEAL opens just the target path."
         (insert "\n")))
     (goto-char (or project-point target (and header (nth header harqin--header-stops)) first))
     (set-buffer-modified-p nil)
-    (harqin--update-selection)))
+    (harqin--update-selection)
+    (when harqin-active-preview-mode (harqin--preview-sync))))
 
 (defun harqin--active-select (addr)
   "Follow ADDR from History, retaining the previous selection when absent."
@@ -417,6 +418,7 @@ Also update the local alias for an exact History match.  Ignore marks."
 (transient-define-prefix harqin-active-menu ()
   "Manage Active terminals.  Only metadata commands use multiple targets."
   [["View"
+    ("v" "Toggle preview" harqin-active-preview-mode)
     ("s" "Cycle sort" herdrel-agents-toggle-sort)
     ("a" "Toggle shells" herdrel-agents-toggle-all)
     ("f" "Toggle finished" herdrel-agents-toggle-finished)
@@ -446,6 +448,7 @@ Also update the local alias for an exact History match.  Ignore marks."
   (use-local-map
    (define-keymap :parent herdrel-agents-mode-map
      "TAB" #'harqin-show-history "<tab>" #'harqin-show-history
+     "v" #'harqin-active-preview-mode
      "z" #'herdrel-agents-toggle-fold "g" #'harqin--reconnect
      "G" #'harqin-active-filter-group "p" #'harqin-active-filter-group
      "n" #'harqin-new "/" #'harqin-active-search "q" #'harqin-active-quit
