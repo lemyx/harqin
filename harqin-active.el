@@ -143,7 +143,7 @@ Resolve only exact matches in HOME, including rows hidden by History search."
               (when-let* ((uid (harqin--live-uid rec agent)))
                 (or (seq-find (lambda (r) (equal uid (plist-get r :uid))) harqin--rows)
                     (when-let* ((pair (assoc uid harqin--filtered-titles)))
-                      (list :agent agent :alias (nth 1 pair) :title (nth 2 pair))))))))
+                      (list :uid uid :agent agent :alias (nth 1 pair) :title (nth 2 pair))))))))
          (indexed-alias (herdrel--nonempty (plist-get indexed :alias)))
          (alias (if indexed indexed-alias
                   (when (buffer-live-p home)
@@ -156,7 +156,7 @@ Resolve only exact matches in HOME, including rows hidden by History search."
          (folder (and cwd (herdrel--nonempty (file-name-nondirectory (directory-file-name cwd)))))
          (program (harqin--agent (list :agent agent))))
     (list :title (or task (string-join (delq nil (list program folder)) " · "))
-          :session original :alias alias :manual manual
+          :history-uid (plist-get indexed :uid) :session original :alias alias :manual manual
           :buffer-name (or manual indexed-alias original folder))))
 
 (defun harqin-terminal-buffer-name (address rec)
