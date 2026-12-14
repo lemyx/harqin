@@ -99,6 +99,8 @@ trusted, isolated environments.  Reconnecting never changes permissions."
 (defconst harqin--active-buffer "*Harqin Active*")
 (defvar-local harqin--active-home nil)
 (defvar-local harqin--owners nil)
+(defvar-local harqin--pending-aliases nil
+  "Local titles keyed by terminal instance until an indexed match exists.")
 
 (defun harqin--owner-pid (row)
   "Return the last observed local writer PID for ROW, if known."

@@ -137,7 +137,7 @@
         harqin--live (buffer-local-value 'harqin--live home))
   (if (equal harqin--query (buffer-local-value 'harqin--query home))
       (dolist (var '(harqin--rows harqin--catalog harqin--assignments
-                     harqin--filtered harqin--filtered-titles))
+                     harqin--filtered harqin--filtered-titles harqin--pending-aliases))
         (set var (buffer-local-value var home)))
     (harqin--read-dashboard)))
 

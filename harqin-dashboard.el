@@ -502,13 +502,18 @@ Clear only filters that hide the parent."
   "Match local sessions by owner PID or an exact native resume command.
 For READ-ONLY viewing, a shared server may hold the session's write lock."
   (unless (herdrel-address-machine (plist-get rec :address))
-    (let* ((pids (delq nil (list (plist-get rec :pid)
-                                 (plist-get (plist-get rec :foreground) :pid))))
-           (owned (seq-filter (lambda (pair) (memq (cadr pair) pids)) harqin--owners)))
+    (let ((owned (seq-filter
+                  (lambda (pair)
+                    (and (or (not (equal agent "codex"))
+                             (string-prefix-p "codex:" (car pair)))
+                         (harqin--terminal-writer-p rec agent (cadr pair))))
+                  harqin--owners)))
       (or (and (length= owned 1) (caar owned))
           (when-let* ((sid (harqin--resume-id rec agent))
                       (uid (concat agent ":" sid)))
-            (when (or read-only (not (assoc uid harqin--owners))) uid))))))
+            (when (or read-only (assoc uid owned)
+                      (and (not owned) (not (assoc uid harqin--owners))))
+              uid))))))
 
 (defun harqin--label-project (rec)
   "Read the launch project of a local Herdrel terminal."
@@ -590,8 +595,10 @@ For READ-ONLY viewing, a shared server may hold the session's write lock."
              (title (or (harqin--terminal-title rec)
                         (herdrel--nonempty (herdrel-state-label rec "herdrel.name"))
                         (herdrel-terminal-display-name rec)))
+             (alias (or (and harqin--pending-aliases
+                             (cadr (assoc (harqin--terminal-key rec) harqin--pending-aliases))) ""))
              (row (list :uid (concat "live:" address) :agent agent :live rec :temporary t
-                        :cwd dir :project project :title title :alias "" :preview "Open live terminal"
+                        :cwd dir :project project :title title :alias alias :preview "Open live terminal"
                         :archived 0 :updated (/ (or (plist-get rec :created_ms) 0) 1000))))
         (cond ((and uid (not (gethash uid matches))
                     (seq-find (lambda (r) (equal uid (plist-get r :uid))) harqin--rows))
@@ -603,7 +610,7 @@ For READ-ONLY viewing, a shared server may hold the session's write lock."
               ((or (string-empty-p query)
                    (and (not uid) (string-search query (downcase (harqin--modified row))))
                    (and (not modified-only)
-                        (string-search query (downcase (string-join (list agent title dir address (harqin--project-name project)) " ")))))
+                        (string-search query (downcase (string-join (list agent title alias dir address (harqin--project-name project)) " ")))))
                (push row extra)))))
     (append (nreverse extra)
             (mapcar (lambda (row)

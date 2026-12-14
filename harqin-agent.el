@@ -420,6 +420,16 @@ settings.  Fork commands must never identify their parent as live."
   (interactive (list (harqin--at-point)))
   (transient-setup 'harqin--busy nil nil :scope row))
 
+(defun harqin--terminal-writer-p (rec agent writer)
+  "Match WRITER to REC, including the native child of a Codex launcher."
+  (let ((pid (plist-get rec :pid)))
+    (or (equal writer pid)
+        (equal writer (plist-get (plist-get rec :foreground) :pid))
+        (and pid (equal agent "codex")
+             (equal "codex" (file-name-nondirectory
+                             (or (car (append (plist-get rec :argv) nil)) "")))
+             (equal pid (alist-get 'ppid (process-attributes writer)))))))
+
 (defun harqin--in-use (row writer)
   "Reconnect the actual owner when it is a local Herdrel terminal."
   (require 'herdrel)
@@ -427,8 +437,7 @@ settings.  Fork commands must never identify their parent as live."
   (if-let* ((live (seq-find
                    (lambda (rec)
                      (and (not (herdrel-address-machine (plist-get rec :address)))
-                          (or (equal writer (plist-get rec :pid))
-                              (equal writer (plist-get (plist-get rec :foreground) :pid)))))
+                          (harqin--terminal-writer-p rec (plist-get row :agent) writer)))
                    (herdrel-state-terminals-list herdrel--state t))))
     (herdrel-open-terminal (plist-get live :address))
     (transient-setup 'harqin--busy nil nil :scope row)))
