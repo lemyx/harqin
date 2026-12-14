@@ -886,7 +886,7 @@
                   ((symbol-function 'harqin--live-records) #'ignore)
                   ((symbol-function 'harqin--list) #'ignore)
                   ((symbol-function 'harqin--call)
-                   (lambda (op &optional ids)
+                   (lambda (op &optional ids _confirmations)
                      (if (equal op "owners") owners
                        (should (equal op "delete-many"))
                        (push (sort (append ids nil) #'string<) calls)
@@ -917,6 +917,7 @@
           (should (length= calls 1))
           (execute-kbd-macro "DD")
           (should (string-match-p "2 marked" prompt))
+          (should (string-match-p "1 Claude transcript.*subagents" prompt))
           (should (equal (car calls) '("agy:old" "claude:other")))
           (should (equal (sort (hash-table-keys harqin--marks) #'string<)
                          '("claude:other" "codex:demo" "kiro:busy"))))))))
@@ -925,7 +926,8 @@
   "Desktop deletion needs an explicit warning even in a mixed batch."
   (with-temp-buffer
     (harqin-home-mode)
-    (let ((rows (list harqin-test-row '(:uid "agy-desktop:test" :agent "agy-desktop")))
+    (let ((rows (list harqin-test-row '(:uid "agy-desktop:test" :agent "agy-desktop")
+                      '(:uid "claude:test" :agent "claude")))
           prompt confirm calls)
       (cl-letf (((symbol-function 'yes-or-no-p) (lambda (text) (setq prompt text) confirm))
                 ((symbol-function 'harqin--refresh-usage) #'ignore)
@@ -933,11 +935,12 @@
                 ((symbol-function 'harqin--list) #'ignore)
                 ((symbol-function 'harqin--call) (lambda (&rest args) (push args calls) nil)))
         (harqin--confirm-delete rows t)
-        (should (string-match-p "2 marked.*1 Desktop.*uploads, scratch" prompt))
+        (should (string-match-p "3 marked.*1 Desktop.*uploads, scratch.*1 Claude.*subagents" prompt))
         (should-not calls)
         (setq confirm t)
         (harqin--confirm-delete rows t)
-        (should (equal calls '(("delete-many" ["agy-desktop:test" "codex:demo"] "desktop-files"))))))))
+        (should (equal calls '(("delete-many" ["claude:test" "agy-desktop:test" "codex:demo"]
+                                ["desktop-files" "claude-files"]))))))))
 
 (ert-deftest harqin-test-batch-archive ()
   "Archive and unarchive only the marks, retaining them on cancel or error."

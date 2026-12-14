@@ -364,8 +364,9 @@ Linux 支持本机写入进程检测，其他系统暂不提供同等检查。�
 | Antigravity CLI | 优先使用 ACP 的 `session/delete` 接口。未声明该能力时，仅当原生清理预览精确匹配一条空闲会话才执行。确认删除后清理残留的 `transcript.jsonl` 和 `transcript_full.jsonl` 及数字分片，保留附件和工作文件 |
 | Antigravity Desktop | 需要打开支持 ConversationService 的本机桌面应用。确认框会列出 Desktop 会话数。核对服务、ID、索引版本与锁后调用 `DeleteConversation` 删除整个会话目录 |
 | Kiro | 仅支持 v3 独立目录会话。核对原文件和 ACP 删除能力。使用租约的版本（已验证 3.9.0 和 3.10.2）会在不信任工作区的模式下通过 ACP 加载会话，确认租约属于本次 CLI 后再请求删除。旧版保留独占锁检查。遇到残留租约请先在 Kiro 中核对 |
+| Claude Code | 按 [Claude Agent SDK 单会话删除范围](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/_internal/session_mutations.py) 清理本机主对话和同 ID 目录中的子会话、工具结果。遵循 `CLAUDE_CONFIG_DIR`，保留共享输入历史、任务、文件恢复历史及备份。遇到未知目录内容、重复 ID 或无法获取 Linux 独占文件租约时跳过 |
 
-其他来源（包括 Claude Code）、仍被占用或无法确认安全的会话会跳过。确认原始记录与相应元数据已移除后，Harqin 才清理索引和归属。用 `C-h e` 查看逐项结果。若只有部分删除成功，先在原 Agent 中核对，再刷新 Home。已有备份仍会保留，恢复旧备份可能重新导入已删除的文本。
+其他来源、仍被占用或无法确认安全的会话会跳过。确认原始记录与相应元数据已移除后，Harqin 才清理索引和归属。用 `C-h e` 查看逐项结果。若只有部分删除成功，先在原 Agent 中核对，再刷新 Home。已有备份仍会保留，恢复旧备份可能重新导入已删除的文本。
 
 ## 开发与许可
 

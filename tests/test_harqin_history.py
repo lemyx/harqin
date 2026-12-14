@@ -205,6 +205,82 @@ finally:
         self.call("sync")
         self.assertNotIn(uid, [r["uid"] for r in self.call("list")])
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux exclusive file leases")
+    def test_delete_claude(self):
+        self.env["CLAUDE_CONFIG_DIR"] = str(self.root / "custom")
+        base = "custom/projects/example/"
+        uid = "claude:" + SID
+        msg = {"sessionId": SID, "type": "user", "message": {"content": "test"}}
+        main = self.write(base + SID + ".jsonl", [msg])
+        child = self.write(base + SID + "/subagents/agent-one.jsonl", [msg])
+        tool = self.write(base + SID + "/tool-results/one.txt", [msg])
+        other = self.write(base + "unrelated.jsonl", [msg])
+        backup = self.write("backup/" + SID + ".jsonl", [msg])
+        shared = self.write("custom/history.jsonl", [msg])
+        self.call("sync")
+        self.call("archived", 1, uid)
+        self.call("project-assign", uid, "inbox")
+        self.assertIn("confirmation", self.call("delete-many", [uid])[0]["reason"])
+        for path in (main, child, tool):
+            with path.open("rb"):
+                result = self.call("delete-many", [uid], ["claude-files"])[0]
+                self.assertEqual(result["status"], "skipped", result)
+                self.assertIn("lease", result["reason"])
+                self.assertTrue(main.exists() and child.exists())
+        result = self.call("delete-many", ["kiro:missing", uid, uid], ["claude-files"])
+        self.assertEqual([r["status"] for r in result], ["skipped", "deleted"], result)
+        self.assertFalse(main.exists() or child.parent.parent.exists())
+        self.assertTrue(all(p.exists() for p in (backup, other, shared)))
+        self.call("sync")
+        self.assertNotIn(uid, [r["uid"] for r in self.call("list")])
+        self.assertFalse(self.call("dashboard", "")["assignments"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux exclusive file leases")
+    def test_claude_unsafe_storage(self):
+        base = ".claude/projects/example/" + SID
+        row = {"sessionId": SID, "type": "user", "message": {"content": "test"}}
+        main = self.write(base + ".jsonl", [row])
+        uid = "claude:" + SID
+        self.call("sync")
+
+        def skipped():
+            result = self.call("delete-many", [uid], ["claude-files"])[0]
+            self.assertEqual(result["status"], "skipped", result)
+            self.assertTrue(main.exists())
+            self.assertTrue(self.call("get", uid))
+
+        conflict = self.write(".claude/projects/duplicate/" + main.name, [row])
+        skipped()
+        conflict.unlink()
+        child = self.root / base
+        child.symlink_to(self.root, target_is_directory=True)
+        skipped()
+        child.unlink()
+        child.mkdir()
+        link = child / "unknown"
+        link.touch()
+        skipped()
+        link.unlink()
+        (child / "subagents").mkdir()
+        link = child / "subagents" / "agent-one.jsonl"
+        os.link(self.codex, link)
+        skipped()
+        link.unlink()
+        link.symlink_to(self.codex)
+        skipped()
+        self.assertTrue(self.codex.exists())
+        link.unlink()
+        main.write_text(json.dumps(dict(row, sessionId="foreign")))
+        skipped()
+        self.call("sync")
+        skipped()
+        main.write_text(json.dumps(row))
+        self.call("sync")
+        proc_start = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+        self.write(f".claude/sessions/{os.getpid()}.json",
+                   [{"pid": os.getpid(), "sessionId": SID, "procStart": proc_start}])
+        skipped()
+
     def test_acp_fork(self):
         cli = self.root / "fake-acp"
         cli.write_text("""#!/usr/bin/env python3

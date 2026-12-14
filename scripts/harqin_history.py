@@ -559,7 +559,7 @@ def sync(db):
             # A native deletion may have committed while we parsed the file.
             if args[0] == "codex" and not Path(json.loads(args[6])[1][-1][0]).is_file():
                 continue
-            if args[0] in ("agy", "agy-desktop", "kiro") and not Path(json.loads(args[6])[1]).is_file():
+            if args[0] in ("agy", "agy-desktop", "kiro", "claude") and not Path(json.loads(args[6])[1]).is_file():
                 continue
             store(db, *args)
         merge_codex_pages(db, redirects)
@@ -1044,7 +1044,7 @@ def desktop_delete(sid, stamp):
     return paths
 
 
-def delete_one(db, uid, desktop_confirmed):
+def delete_one(db, uid, confirmations):
     from harqin_sessions import owner
     agent, sid = uid.split(":")
     row = db.execute("SELECT stamp,native FROM sessions WHERE uid=? AND agent=? AND sid=?",
@@ -1057,11 +1057,19 @@ def delete_one(db, uid, desktop_confirmed):
     if owner(agent, sid):
         raise ValueError("Session in use")
     if agent == "agy-desktop":
-        if not desktop_confirmed:
+        if "desktop-files" not in confirmations:
             raise ValueError("Desktop requires confirmation of uploads and scratch deletion. Reload Harqin")
         paths = desktop_delete(sid, row["stamp"])
     elif agent == "codex":
         paths = codex_delete(sid, row["stamp"])
+    elif agent == "claude":
+        import harqin_claude
+        if "claude-files" not in confirmations:
+            raise ValueError("Claude requires confirmation of session files. Reload Harqin")
+        try:
+            paths = harqin_claude.delete(sid, row["stamp"])
+        except RuntimeError as exc:
+            raise DeleteFailure("Claude deletion incomplete. Check native files. Harqin entry retained") from exc
     else:
         paths = delete_acp_session(agent, sid, row["stamp"])
     for path in paths:
@@ -1080,12 +1088,13 @@ def delete_many(db, uids, confirmation=None):
         raise ValueError("Expected a nonempty list of session IDs")
     for uid in uids:
         check_uid(uid)
+    confirmations = confirmation if isinstance(confirmation, list) else [confirmation]
     results = []
     for uid in dict.fromkeys(uids):
         try:
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                delete_one(db, uid, confirmation == "desktop-files")
+                delete_one(db, uid, confirmations)
             status, reason = "deleted", ""
         except FileNotFoundError:
             status, reason = "skipped", "Missing native session file or lock"

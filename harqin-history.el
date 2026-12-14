@@ -299,16 +299,22 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
 (defun harqin--confirm-delete (rows marked)
   "Confirm deletion of just ROWS.  Recheck usage after confirmation."
   (let* ((desktop (seq-count (lambda (row) (equal (plist-get row :agent) "agy-desktop")) rows))
-         (warning (if (zerop desktop) ""
-                    (format " Includes %d Desktop session(s) with uploads, scratch and all session files."
-                            desktop))))
+         (claude (seq-count (lambda (row) (equal (plist-get row :agent) "claude")) rows))
+         (warning (concat
+                   (when (> desktop 0)
+                     (format " Includes %d Desktop session(s) with uploads, scratch and all session files."
+                             desktop))
+                   (when (> claude 0)
+                     (format " Includes %d Claude transcript(s), subagents and all session directory files."
+                             claude)))))
     (when (yes-or-no-p
            (format "Permanently delete %d %ssession(s) including Agent files?%s Cannot undo. "
                    (length rows) (if marked "marked " "") warning))
-      (harqin--delete-confirmed rows (> desktop 0)))))
+      (harqin--delete-confirmed rows (delq nil (list (when (> desktop 0) "desktop-files")
+                                                     (when (> claude 0) "claude-files")))))))
 
-(defun harqin--delete-confirmed (rows desktop)
-  "Delete confirmed ROWS.  DESKTOP means the file warning was shown."
+(defun harqin--delete-confirmed (rows confirmations)
+  "Delete confirmed ROWS with the file warnings shown in CONFIRMATIONS."
   (harqin--refresh-usage)
   (let (pending results)
     (dolist (row rows)
@@ -317,9 +323,8 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
             (push (list :uid uid :status "skipped" :reason "Session in use") results)
           (push uid pending))))
     (when pending
-      (setq results (append results (if desktop
-                                         (harqin--call "delete-many" (vconcat pending) "desktop-files")
-                                       (harqin--call "delete-many" (vconcat pending))))))
+      (setq results (append results (apply #'harqin--call "delete-many" (vconcat pending)
+                                          (when confirmations (list (vconcat confirmations)))))))
     (dolist (result results)
       (when (equal (plist-get result :status) "deleted")
         (remhash (plist-get result :uid) harqin--marks)))
