@@ -134,6 +134,153 @@ class History(unittest.TestCase):
             self.assertEqual(sessions.owner("kiro", "sess_demo"), 888)
             self.assertIsNone(sessions.owner("kiro", "sess_dem"))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Kiro V3 worker lease")
+    def test_kiro_native_lease(self):
+        sid = "sess_" + SID
+        uid = "kiro:" + sid
+        folder = ".kiro/sessions/test/" + sid
+        log = self.write(folder + "/messages.jsonl", [{"kind": "user", "data": {"content": "sample"}}])
+        meta = self.write(folder + "/session.json", [{"id": sid}])
+        cli = self.root / "kiro-cli"
+        cli.write_text("""#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+def reply(n, result):
+    print(json.dumps(dict(id=n, result=result)), flush=True)
+assert sys.argv[-2:] == ['--workspace-trust','untrusted']
+assert json.loads(input())['method'] == 'initialize'
+reply(1, {'agentCapabilities': {'loadSession':True, 'sessionCapabilities':{'delete':{}}}})
+req = sys.stdin.readline()
+if not req:
+    sys.exit()
+op = json.loads(req)
+assert op['method'] == 'session/load'
+sid = op['params']['sessionId']
+root = Path.home()/'.kiro'
+lease = root/'session-leases'/(sid+'.lease')
+lease.parent.mkdir(exist_ok=True)
+target = root/'sessions/test'/sid
+case = os.getenv('CASE')
+worker = subprocess.Popen([sys.executable,'-c','import time;time.sleep(10)'],stdin=subprocess.DEVNULL)
+try:
+    if case != 'absent':
+        lease.write_text(json.dumps(dict(v=1, pid=worker.pid, hostId=os.uname().nodename,
+                          parentPid=os.getpid() if case != 'race' else os.getppid())))
+    if case == 'changed':
+        (target/'messages.jsonl').write_text('changed')
+    reply(2,{})
+    req = sys.stdin.readline()
+    if req:
+        (root/'requested').touch()
+        assert json.loads(req) == dict(id=3, jsonrpc='2.0', method='session/delete', params={'sessionId':sid})
+        for path in target.iterdir():
+            path.unlink()
+        target.rmdir()
+        reply(3,{})
+finally:
+    lease.unlink(missing_ok=True)
+    worker.terminate()
+    worker.wait()
+""")
+        cli.chmod(0o700)
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
+        self.call("sync")
+        self.call("archived", 1, uid)
+        for case in ("absent", "race", "changed"):
+            self.env["CASE"] = case
+            self.assertEqual(self.call("delete-many", [uid])[0]["status"], "skipped")
+            self.assertFalse((self.root / ".kiro/requested").exists())
+            self.assertTrue(log.exists() and meta.exists())
+        self.env.pop("CASE")
+        self.write(folder + "/messages.jsonl", [{"kind": "user", "data": {"content": "sample"}}])
+        self.call("sync")
+        lease = self.write(".kiro/session-leases/" + sid + ".lease", [{"v": 1}])
+        self.assertIn("lease", self.call("delete-many", [uid])[0]["reason"])
+        lease.unlink()
+        meta.write_text(json.dumps({"id": "other"}))
+        self.assertIn("mismatch", self.call("delete-many", [uid])[0]["reason"])
+        meta.write_text(json.dumps({"id": sid}))
+        self.assertEqual(self.call("delete-many", [uid])[0]["status"], "deleted")
+        self.assertFalse(log.parent.exists())
+        self.call("sync")
+        self.assertNotIn(uid, [r["uid"] for r in self.call("list")])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux exclusive file leases")
+    def test_delete_claude(self):
+        self.env["CLAUDE_CONFIG_DIR"] = str(self.root / "custom")
+        base = "custom/projects/example/"
+        uid = "claude:" + SID
+        msg = {"sessionId": SID, "type": "user", "message": {"content": "test"}}
+        main = self.write(base + SID + ".jsonl", [msg])
+        child = self.write(base + SID + "/subagents/agent-one.jsonl", [msg])
+        tool = self.write(base + SID + "/tool-results/one.txt", [msg])
+        other = self.write(base + "unrelated.jsonl", [msg])
+        backup = self.write("backup/" + SID + ".jsonl", [msg])
+        shared = self.write("custom/history.jsonl", [msg])
+        self.call("sync")
+        self.call("archived", 1, uid)
+        self.call("project-assign", uid, "inbox")
+        self.assertIn("confirmation", self.call("delete-many", [uid])[0]["reason"])
+        for path in (main, child, tool):
+            with path.open("rb"):
+                result = self.call("delete-many", [uid], ["claude-files"])[0]
+                self.assertEqual(result["status"], "skipped", result)
+                self.assertIn("lease", result["reason"])
+                self.assertTrue(main.exists() and child.exists())
+        result = self.call("delete-many", ["kiro:missing", uid, uid], ["claude-files"])
+        self.assertEqual([r["status"] for r in result], ["skipped", "deleted"], result)
+        self.assertFalse(main.exists() or child.parent.parent.exists())
+        self.assertTrue(all(p.exists() for p in (backup, other, shared)))
+        self.call("sync")
+        self.assertNotIn(uid, [r["uid"] for r in self.call("list")])
+        self.assertFalse(self.call("dashboard", "")["assignments"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux exclusive file leases")
+    def test_claude_unsafe_storage(self):
+        base = ".claude/projects/example/" + SID
+        row = {"sessionId": SID, "type": "user", "message": {"content": "test"}}
+        main = self.write(base + ".jsonl", [row])
+        uid = "claude:" + SID
+        self.call("sync")
+
+        def skipped():
+            result = self.call("delete-many", [uid], ["claude-files"])[0]
+            self.assertEqual(result["status"], "skipped", result)
+            self.assertTrue(main.exists())
+            self.assertTrue(self.call("get", uid))
+
+        conflict = self.write(".claude/projects/duplicate/" + main.name, [row])
+        skipped()
+        conflict.unlink()
+        child = self.root / base
+        child.symlink_to(self.root, target_is_directory=True)
+        skipped()
+        child.unlink()
+        child.mkdir()
+        link = child / "unknown"
+        link.touch()
+        skipped()
+        link.unlink()
+        (child / "subagents").mkdir()
+        link = child / "subagents" / "agent-one.jsonl"
+        os.link(self.codex, link)
+        skipped()
+        link.unlink()
+        link.symlink_to(self.codex)
+        skipped()
+        self.assertTrue(self.codex.exists())
+        link.unlink()
+        main.write_text(json.dumps(dict(row, sessionId="foreign")))
+        skipped()
+        self.call("sync")
+        skipped()
+        main.write_text(json.dumps(row))
+        self.call("sync")
+        proc_start = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+        self.write(f".claude/sessions/{os.getpid()}.json",
+                   [{"pid": os.getpid(), "sessionId": SID, "procStart": proc_start}])
+        skipped()
+
     def test_acp_fork(self):
         cli = self.root / "fake-acp"
         cli.write_text("""#!/usr/bin/env python3

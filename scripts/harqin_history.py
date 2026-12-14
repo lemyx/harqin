@@ -559,7 +559,7 @@ def sync(db):
             # A native deletion may have committed while we parsed the file.
             if args[0] == "codex" and not Path(json.loads(args[6])[1][-1][0]).is_file():
                 continue
-            if args[0] in ("agy", "agy-desktop", "kiro") and not Path(json.loads(args[6])[1]).is_file():
+            if args[0] in ("agy", "agy-desktop", "kiro", "claude") and not Path(json.loads(args[6])[1]).is_file():
                 continue
             store(db, *args)
         merge_codex_pages(db, redirects)
@@ -699,17 +699,20 @@ def kiro_delete_directory(sid):
         if sid in dirs:
             matches.append(Path(folder) / sid)
         for name in files:
-            if not name.endswith(".jsonl"):
-                continue
             path = Path(folder) / name
-            if name == "messages.jsonl" and path.parent.name.startswith("sess_"):
+            if name == "session.json" and path.parent.name.startswith("sess_"):
+                if path.parent.name == sid:
+                    continue
+                meta = path
+            elif name.endswith(".jsonl") and not (name == "messages.jsonl" and path.parent.name.startswith("sess_")):
+                meta = path.with_suffix(".json")
+            else:
                 continue
-            meta = path.with_suffix(".json")
             if meta.name in files:
                 if meta.is_symlink() or not meta.is_file():
                     raise ValueError("Unsafe Kiro metadata")
                 info = json.loads(meta.read_text(encoding="utf8"))
-                if sid in (path.stem, info.get("session_id")):
+                if sid in (path.stem, info.get("id"), info.get("sessionId"), info.get("session_id")):
                     raise ValueError("Ambiguous Kiro session")
     if len(matches) != 1:
         raise ValueError("Missing or ambiguous Kiro directory")
@@ -727,21 +730,30 @@ def delete_sources(agent, sid, stamp):
         metadata = root / "conversations" / (sid + ".db")
         lock = root / "presence" / (sid + ".lock")
     elif agent == "kiro" and sid.startswith("sess_"):
-        # Only v3 directory sessions with a unique ID and a dedicated lock.
+        # Kiro V3 uses either a dedicated lock or a CLI-managed lease.
         directory = kiro_delete_directory(sid)
         transcript_path = directory / "messages.jsonl"
         metadata = directory / "session.json"
         lock = directory / "session.lock"
+        if not os.path.lexists(lock):
+            lock = None
     else:
         raise ValueError("No verified native deletion method for this session")
     for path in (transcript_path, metadata, lock):
+        if path is None:
+            continue
+        if not os.path.lexists(path):
+            raise ValueError("Missing session file: " + path.name)
         if (path.resolve(strict=True) != path or not path.is_file()
                 or path.stat().st_nlink != 1 or path.stat().st_uid != os.getuid()):
             raise ValueError("Unsafe or shared session file")
     if agent == "kiro":
         info = json.loads(metadata.read_text(encoding="utf8"))
-        if info.get("session_id", sid) != sid or info.get("sessionId", sid) != sid:
+        if not isinstance(info, dict) or any(info.get(k, sid) != sid for k in ("id", "session_id", "sessionId")):
             raise ValueError("Kiro session ID mismatch")
+        if lock is None and (info.get("id") != sid or not re.fullmatch(
+                r"sess_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", sid)):
+            raise ValueError("Cannot verify Kiro V3 session identity")
     stat = transcript_path.stat()
     if json.loads(stamp)[:4] != [2, str(transcript_path), stat.st_mtime_ns, stat.st_size]:
         raise ValueError("Session changed. Refresh History first")
@@ -933,16 +945,42 @@ def agy_clean(sid, stamp):
 
 
 def delete_acp_session(agent, sid, stamp):
-    from harqin_sessions import NoSessionDelete, acp_delete, kiro_owner, owner
+    from harqin_sessions import NoSessionDelete, acp_delete, kiro_lease, kiro_lease_owner, kiro_owner, owner
     transcript_path, metadata, lock = delete_sources(agent, sid, stamp)
+    before = [p.stat() for p in (transcript_path, metadata)]
 
     @contextlib.contextmanager
-    def guard():
+    def guard(proc, request, init):
         import fcntl
         # The display snapshot can be stale. Hold both Linux advisory lock
         # types through the RPC, including the interval after initialization.
         if (kiro_owner(sid, strict=True) if agent == "kiro" else owner(agent, sid)):
             raise ValueError("Session in use")
+        if agent == "kiro":
+            lease = kiro_lease(sid)
+            if os.path.lexists(lease) or os.path.lexists(str(lease) + ".lock"):
+                raise ValueError("Kiro session lease busy or stale. Check Kiro first")
+        if agent == "kiro" and lock is None:
+            # ACP delete alone also succeeds on a session open elsewhere.
+            # Load without prompting in the untrusted workspace. A successful
+            # load can still be read-only, so verify the actual lease owner.
+            if init["agentCapabilities"].get("loadSession") is not True:
+                raise ValueError("Kiro lacks ACP session loading for lease verification")
+            if lease.parent.resolve() != lease.parent:
+                raise ValueError("Unsafe Kiro lease directory")
+            if (delete_sources(agent, sid, stamp) != (transcript_path, metadata, None)
+                    or any(not os.path.samestat(old, p.stat())
+                           for old, p in zip(before, (transcript_path, metadata)))):
+                raise ValueError("Kiro files changed before loading")
+            request(2, "session/load", {"sessionId": sid, "cwd": str(HOME), "mcpServers": []})
+            current = delete_sources(agent, sid, stamp)
+            if (current != (transcript_path, metadata, None)
+                    or any(not os.path.samestat(old, path.stat()) for old, path in zip(before, current))
+                    or os.path.lexists(str(lease) + ".lock") or proc.poll() is not None
+                    or not kiro_lease_owner(sid, proc.pid)):
+                raise ValueError("Kiro exclusive lease not verified. Refresh and check usage")
+            yield 3
+            return
         with open(lock, "r+b", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -951,14 +989,20 @@ def delete_acp_session(agent, sid, stamp):
                     or not os.path.samestat(os.fstat(handle.fileno()), lock.stat())
                     or (agent == "kiro" and lock.stat().st_size)):
                 raise ValueError("Cannot verify session lock")
-            yield
+            yield 2
 
     try:
         acp_delete(agent, sid, guard)
+    except FileNotFoundError as exc:
+        if exc.filename in ("kiro-cli", "agy"):
+            raise ValueError("Missing CLI: " + exc.filename) from exc
+        raise
     except NoSessionDelete:
         if agent != "agy":
             raise
         return agy_clean(sid, stamp)
+    if lock is None:
+        return transcript_path.parent, kiro_lease(sid)
     return transcript_path, metadata
 
 
@@ -1000,7 +1044,7 @@ def desktop_delete(sid, stamp):
     return paths
 
 
-def delete_one(db, uid, desktop_confirmed):
+def delete_one(db, uid, confirmations):
     from harqin_sessions import owner
     agent, sid = uid.split(":")
     row = db.execute("SELECT stamp,native FROM sessions WHERE uid=? AND agent=? AND sid=?",
@@ -1013,11 +1057,19 @@ def delete_one(db, uid, desktop_confirmed):
     if owner(agent, sid):
         raise ValueError("Session in use")
     if agent == "agy-desktop":
-        if not desktop_confirmed:
+        if "desktop-files" not in confirmations:
             raise ValueError("Desktop requires confirmation of uploads and scratch deletion. Reload Harqin")
         paths = desktop_delete(sid, row["stamp"])
     elif agent == "codex":
         paths = codex_delete(sid, row["stamp"])
+    elif agent == "claude":
+        import harqin_claude
+        if "claude-files" not in confirmations:
+            raise ValueError("Claude requires confirmation of session files. Reload Harqin")
+        try:
+            paths = harqin_claude.delete(sid, row["stamp"])
+        except RuntimeError as exc:
+            raise DeleteFailure("Claude deletion incomplete. Check native files. Harqin entry retained") from exc
     else:
         paths = delete_acp_session(agent, sid, row["stamp"])
     for path in paths:
@@ -1036,15 +1088,16 @@ def delete_many(db, uids, confirmation=None):
         raise ValueError("Expected a nonempty list of session IDs")
     for uid in uids:
         check_uid(uid)
+    confirmations = confirmation if isinstance(confirmation, list) else [confirmation]
     results = []
     for uid in dict.fromkeys(uids):
         try:
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                delete_one(db, uid, confirmation == "desktop-files")
+                delete_one(db, uid, confirmations)
             status, reason = "deleted", ""
         except FileNotFoundError:
-            status, reason = "skipped", "Missing CLI, native files or session lock"
+            status, reason = "skipped", "Missing native session file or lock"
         except BlockingIOError:
             status, reason = "skipped", "Session lock busy"
         except (json.JSONDecodeError, UnicodeError):
