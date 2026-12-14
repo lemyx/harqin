@@ -595,8 +595,7 @@ For READ-ONLY viewing, a shared server may hold the session's write lock."
              (title (or (harqin--terminal-title rec)
                         (herdrel--nonempty (herdrel-state-label rec "herdrel.name"))
                         (herdrel-terminal-display-name rec)))
-             (alias (or (and harqin--pending-aliases
-                             (cadr (assoc (harqin--terminal-key rec) harqin--pending-aliases))) ""))
+             (alias (or (harqin--pending-alias rec) ""))
              (row (list :uid (concat "live:" address) :agent agent :live rec :temporary t
                         :cwd dir :project project :title title :alias alias :preview "Open live terminal"
                         :archived 0 :updated (/ (or (plist-get rec :created_ms) 0) 1000))))

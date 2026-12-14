@@ -42,6 +42,11 @@
                     (mapcar (lambda (field) (plist-get rec field))
                             '(:address :identity :created_ms :pid)))))))
 
+(defun harqin--pending-alias (rec)
+  "Return the local alias for this exact terminal instance REC."
+  (when-let* ((key (and harqin--pending-aliases (harqin--terminal-key rec))))
+    (cadr (assoc key harqin--pending-aliases))))
+
 (defun harqin--inherit-live-aliases ()
   "Move pending titles only to uniquely matched local sessions."
   (when harqin--pending-aliases
@@ -390,7 +395,8 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
           (harqin--list)
           (harqin-refresh))
       (harqin--call "alias" title (plist-get row :uid))
-      (harqin--list))))
+      (harqin--list))
+    (harqin--active-refresh)))
 
 (defun harqin-backup ()
   (interactive)

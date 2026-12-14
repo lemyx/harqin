@@ -25,7 +25,9 @@
   (string-join
    (delq nil
          (list (concat "Task · " (plist-get row :title))
-               (when-let* ((alias (plist-get row :alias))) (concat "History · " alias))
+               (when-let* ((manual (plist-get row :manual))
+                           ((not (equal manual (plist-get row :title)))))
+                 (concat "Terminal · " manual))
                (when-let* ((title (plist-get row :session))) (concat "Session · " title))
                (concat "ID · " (plist-get row :uid) " · " (plist-get row :project))
                (herdrel--nonempty (plist-get row :cwd))))
@@ -43,7 +45,7 @@
        (downcase harqin--query)
        (downcase (string-join
                   (list (plist-get row :uid) (plist-get row :agent) (harqin--agent row)
-                        (plist-get row :title) (or (plist-get row :alias) "")
+                        (plist-get row :title) (or (plist-get row :manual) "")
                         (or (plist-get row :session) "") (plist-get row :project) (plist-get row :cwd)
                         (herdrel-agents--section-label (plist-get row :state))) " ")))))
 
