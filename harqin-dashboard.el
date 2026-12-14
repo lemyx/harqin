@@ -484,7 +484,7 @@ Clear only filters that hide the parent."
     (harqin--button (format "History  %d" history) #'harqin-show-history
                   (if harqin--active-home 'shadow 'bold))
     (insert "   ")
-    (harqin--button (format "Active  %s" (or active "–")) #'harqin-show-active
+    (harqin--button (format "Active  %s" (harqin--activity-count active)) #'harqin-show-active
                   (if harqin--active-home 'bold 'shadow))))
 
 (defun harqin--tab-rule (width)
@@ -833,8 +833,7 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
                                   'face '(bold success)))
                     (harqin--header-line hints))))
     (erase-buffer)
-    (setq tabs (harqin--tabs total (when (and (featurep 'herdrel-ui) (herdrel-connected-p))
-                                   (length harqin--live))))
+    (setq tabs (harqin--tabs total (length harqin--live)))
     (unless (string-empty-p harqin--query)
       (if wide (harqin--place left) (insert "  "))
       (insert (propertize (concat "/  " (harqin--clean harqin--query 26))

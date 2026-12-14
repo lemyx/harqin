@@ -28,6 +28,64 @@
       (should (equal remote (harqin--runtime-current "box/t1")))
       (should (equal local (harqin--runtime-find-local #'identity))))))
 
+(ert-deftest harqin-test-runtime-failed-retry ()
+  "A failed manual attempt should not cancel the existing backoff."
+  (let ((herdrel--reconnect-timer 'pending)
+        (herdrel--manual-disconnect nil)
+        (herdrel--state nil))
+    (cl-letf (((symbol-function 'herdrel-connected-p) #'ignore)
+              ((symbol-function 'herdrel-ensure-connected)
+               (lambda () (setq herdrel--reconnect-timer nil) (error "Offline")))
+              ((symbol-function 'herdrel--schedule-reconnect)
+               (lambda () (setq herdrel--reconnect-timer 'rescheduled))))
+      (should-error (harqin--runtime-reconnect))
+      (should (eq herdrel--reconnect-timer 'rescheduled))
+      (setq herdrel--reconnect-timer nil herdrel--manual-disconnect t)
+      (should-error (harqin--runtime-reconnect))
+      (should-not herdrel--reconnect-timer))))
+
+(ert-deftest harqin-test-core-recovery ()
+  "Show loss and recovery even with zero agents.  Respect explicit disconnect."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (harqin-home-mode)
+      (let* ((home (current-buffer))
+             (harqin--buffer (buffer-name))
+             (harqin--active-buffer (generate-new-buffer-name "*Test recovery*"))
+             (herdrel--state (herdrel-state-create))
+             (herdrel-auto-reconnect t) herdrel--reconnect-timer
+             herdrel--manual-disconnect (online t) attempts)
+        (cl-letf (((symbol-function 'herdrel-connected-p) (lambda () online))
+                  ((symbol-function 'herdrel-ensure-connected)
+                   (lambda () (push t attempts) (setq online t herdrel--manual-disconnect nil)))
+                  ((symbol-function 'herdrel-transport-find-hc)
+                   (lambda () (ert-fail "Unexpected Core probe"))))
+          (unwind-protect
+              (progn
+                (harqin--core-changed)
+                (should (string-search "Active  0" (buffer-string)))
+                (setq online nil)
+                (harqin--core-changed)
+                (should (string-search "Active  Retrying" (buffer-string)))
+                (harqin--connect-running-core)
+                (harqin-show-active)
+                (should (string-search "Core reconnecting" (buffer-string)))
+                (setq herdrel-auto-reconnect nil)
+                (harqin--core-changed)
+                (should (string-search "Core offline" (buffer-string)))
+                (setq herdrel--manual-disconnect t)
+                (switch-to-buffer home)
+                (harqin--connect-running-core)
+                (harqin-show-active)
+                (should (string-search "Disconnected by user" (buffer-string)))
+                (should-not attempts)
+                (execute-kbd-macro "g")
+                (should (equal attempts '(t)))
+                (should (string-search "Active  0" (buffer-string)))
+                (should (string-search "No matches" (buffer-string))))
+            (when-let* ((active (get-buffer harqin--active-buffer))) (kill-buffer active))))))))
+
 (ert-deftest harqin-test-toggle-home ()
   "Return to the last tab and attached terminal without re-opening either."
   (save-window-excursion

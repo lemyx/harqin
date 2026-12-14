@@ -111,7 +111,7 @@
     (erase-buffer)
     (when harqin-sidebar-show-active
       (insert (propertize "  ACTIVE" 'face 'bold)
-              (propertize (format "  %d\n" (length active)) 'face 'shadow))
+              (propertize (format "  %s\n" (harqin--activity-count (length active))) 'face 'shadow))
       (dolist (row active) (harqin--sidebar-session row nil))
       (insert "\n"))
     (when harqin-sidebar-show-projects (harqin--sidebar-projects))
@@ -149,7 +149,9 @@
     (with-current-buffer sidebar
       ;; Core hook order may differ after reloading a user configuration.
       (let ((live (unless indexed (harqin--live-records))))
-        (when (or indexed (not (equal live harqin--live)))
+        (when (or indexed (not (equal live harqin--live))
+                  (and harqin-sidebar-show-active
+                       (not (eq harqin--displayed-connection (harqin--runtime-connection)))))
           (if indexed (harqin--sidebar-read home) (setq harqin--live live))
           (harqin--sidebar-render))))))
 

@@ -76,7 +76,8 @@
   (when-let* ((home (get-buffer harqin--buffer)))
     (with-current-buffer home
       (let ((live (harqin--live-records)))
-        (unless (equal live harqin--live)
+        (unless (and (equal live harqin--live)
+                     (eq harqin--displayed-connection (harqin--runtime-connection)))
           (setq harqin--live live)
           (harqin--render)))))
   (harqin--active-refresh))
@@ -189,15 +190,20 @@ Format a copy of REC so Core keeps its original labels and ADDRESS."
 
 (defun harqin--reconnect ()
   (interactive)
-  (herdrel-ensure-connected)
-  (herdrel-agents--render))
+  (unwind-protect
+      (harqin--runtime-reconnect)
+    (harqin--render)))
 
 (defun harqin-show-active ()
   "Open the Active dashboard and follow the selected live session."
   (interactive)
   (unless harqin--active-home
     (require 'harqin-active-view)
-    (herdrel-ensure-connected)
+    ;; Switching tabs must not undo a manual disconnect or race a retry.
+    (when (eq (harqin--runtime-connection) 'offline)
+      (condition-case err
+          (herdrel-ensure-connected)
+        (error (message "Harqin Active unavailable · %s" (error-message-string err)))))
     (when harqin--project-focus (harqin--focus-sessions))
     (let ((home (current-buffer))
           (addr (plist-get (plist-get (harqin--at-point t) :live) :address)))

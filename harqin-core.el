@@ -117,6 +117,17 @@ trusted, isolated environments.  Reconnecting never changes permissions."
   "Return the last observed local writer PID for ROW, if known."
   (cadr (assoc (plist-get row :uid) harqin--owners)))
 (defvar-local harqin--live nil)
+(defvar-local harqin--displayed-connection nil
+  "Core connection shown at the last dashboard or sidebar redraw.")
+
+(defun harqin--activity-count (count)
+  "Display COUNT only while Core is online, even when COUNT is zero."
+  (setq harqin--displayed-connection (harqin--runtime-connection))
+  (pcase harqin--displayed-connection
+    ('online (number-to-string count))
+    ('manual "Paused")
+    ('retrying "Retrying")
+    (_ "Offline")))
 (defvar-local harqin--rescan nil)
 (defvar-local harqin--total 0)
 (defvar-local harqin--query "")

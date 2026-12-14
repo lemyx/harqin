@@ -181,7 +181,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
                "  ? Menu  TAB History  m Mark  p Projects  z Fold"
                (when (>= harqin--width 150)
                  (if herdrel-agents--show-all "  a Agents" "  a All"))
-               "  g Refresh"))))))
+               (if (herdrel-connected-p) "  g Refresh" "  g Reconnect")))))))
 
 (defun harqin--active-render (&optional reset preferred)
   "Redraw Active, following the terminal address through live reordering."
@@ -208,7 +208,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
     (setq harqin--width width harqin--mark-image nil harqin--project-ids (mapcar #'car entries)
           herdrel-agents--dirty nil header-line-format (harqin--active-header))
     (erase-buffer)
-    (setq tabs (harqin--tabs total (and (herdrel-connected-p) (length (harqin--live-records)))))
+    (setq tabs (harqin--tabs total (length (harqin--live-records))))
     (when herdrel-agents--show-finished (insert (propertize "   + Finished" 'face 'shadow)))
     (when (> needs 0)
       (insert "    ")
@@ -252,9 +252,11 @@ Keep children that need input visible.  REVEAL opens just the target path."
                                  (list 'hh-row row 'herdrel-address (unless harqin--project-focus addr)
                                        'herdrel-agents-parent (plist-get row :parent)))))
          ((= first (point))
-          (insert (propertize (if (herdrel-connected-p)
-                                  "No matches.  p Projects   / Search   n New"
-                                "Core disconnected · g Reconnect") 'face 'shadow))))
+          (insert (propertize (pcase harqin--displayed-connection
+                                ('online "No matches.  p Projects   / Search   n New")
+                                ('manual "Disconnected by user · g Reconnect")
+                                ('retrying "Core reconnecting… · g Retry now")
+                                (_ "Core offline · g Reconnect")) 'face 'shadow))))
         (insert "\n")))
     (goto-char (or project-point target (and header (nth header harqin--header-stops)) first))
     (set-buffer-modified-p nil)

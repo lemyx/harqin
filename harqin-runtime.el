@@ -13,6 +13,25 @@
 (require 'seq)
 (require 'herdrel)
 
+(defun harqin--runtime-connection ()
+  "Report connection state separately from agent activity.
+Herdrel runs its disconnect hook before scheduling the first retry.
+The previous snapshot survives unexpected loss until reconnection."
+  (cond ((herdrel-connected-p) 'online)
+        (herdrel--manual-disconnect 'manual)
+        ((or herdrel--reconnect-timer (and herdrel-auto-reconnect herdrel--state))
+         'retrying)
+        (t 'offline)))
+
+(defun harqin--runtime-reconnect ()
+  "Try now without losing a pending automatic retry if the attempt fails."
+  (let ((retrying (eq (harqin--runtime-connection) 'retrying)))
+    (unwind-protect
+        (herdrel-ensure-connected)
+      ;; Connecting cancels Herdrel's timer even when the request fails.
+      (when (and retrying (not (herdrel-connected-p)))
+        (herdrel--schedule-reconnect)))))
+
 (defun harqin--runtime-terminal (address)
   "Look up ADDRESS in the last Core snapshot, without connecting."
   (when herdrel--state (herdrel-state-terminal herdrel--state address)))
@@ -73,7 +92,9 @@
   (condition-case err
       (progn
         (require 'herdrel)
-        (unless (or (herdrel-connected-p) herdrel--manual-disconnect)
+        ;; Leave reconnect timing and the saved target to Herdrel.  A
+        ;; manual disconnect must also survive opening History or Sidebar.
+        (when (and (eq (harqin--runtime-connection) 'offline) (not herdrel--state))
           (when (zerop (call-process (herdrel-transport-find-hc) nil nil nil
                                      "server" "status" "--json"))
             (herdrel-ensure-connected))))
