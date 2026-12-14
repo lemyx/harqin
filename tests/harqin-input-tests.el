@@ -5,6 +5,38 @@
 ;; emacs -Q --batch -l tests/harqin-input-tests.el -f ert-run-tests-batch-and-exit
 (require 'harqin-test-helper (expand-file-name "test-helper" (file-name-directory load-file-name)))
 
+(ert-deftest harqin-test-agy-split-prompt ()
+  "Feed the real Ghostel bridge a prompt clear and replacement separately."
+  (herdrel-vt-ensure-ghostel)
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (ghostel-make-terminal (current-buffer) :size '(80 . 12) :send #'ignore)
+      (let ((herdrel-vt--address "t1") (herdrel--state t)
+            (ghostel-immediate-redraw-interval 1) (ghostel-timer-delay 0.04)
+            (agent "agy"))
+        (cl-letf (((symbol-function 'harqin--local-terminal-p) (lambda () t))
+                  ((symbol-function 'herdrel-state-terminal)
+                   (lambda (_ _addr) (list :argv (list agent)))))
+          (ghostel-send-string "a")
+          (ghostel-write-output "Prompt: a")
+          (ghostel-force-redraw)
+          (should (string-match-p "Prompt: a" (buffer-string)))
+          (ghostel-write-output "\r\e[2K" t)
+          (should (string-match-p "Prompt: a" (buffer-string)))
+          (should (timerp ghostel--redraw-timer))
+          (let ((timer ghostel--redraw-timer))
+            (ghostel-write-output "Prompt: ab")
+            (should (eq timer ghostel--redraw-timer)))
+          (should (= ghostel-immediate-redraw-interval 1))
+          (should (= ghostel-timer-delay 0.04))
+          (ghostel-force-redraw)
+          (should (string-match-p "Prompt: ab" (buffer-string)))
+          (setq agent "codex")
+          (ghostel-send-string "c")
+          (ghostel-write-output "c")
+          (should (string-match-p "Prompt: abc" (buffer-string))))))))
+
 (defvar pgtk-use-im-context-on-new-connection)
 
 (defmacro harqin-test-with-im (&rest body)
