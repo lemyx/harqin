@@ -172,7 +172,7 @@ screen repaint is deferred, never protocol replies or terminal input."
   '((ghostel-write-output :around harqin--terminal-output)
     (herdrel-agents--agent-p :before-until harqin--active-cli-p)
     (herdrel-agents--render :around harqin--active-decoration)
-    (herdrel-terminal-group :before-until harqin--active-group)))
+    (herdrel-terminal-field :before-until harqin--active-group)))
 
 (defun harqin--enable ()
   "Install the configured integrations."

@@ -102,10 +102,11 @@
 (defvar harqin--naming-group nil
   "Pair of address and project name for one terminal name calculation.")
 
-(defun harqin--active-group (rec)
-  "Use local project names in Active and when formatting a terminal name.
+(defun harqin--active-group (rec field)
+  "Override only the group FIELD in Active and when formatting a terminal name.
 All other calls, including duplication, see the native Core group."
   (cond
+   ((not (eq field 'group)) nil)
    ((and harqin--naming-group
          (equal (car harqin--naming-group) (plist-get rec :address)))
     (cdr harqin--naming-group))

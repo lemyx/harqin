@@ -284,10 +284,36 @@ Keep children that need input visible.  REVEAL opens just the target path."
   (setq harqin--query (string-trim query) harqin--project-focus nil)
   (harqin--render))
 
+;; Herdrel 0.2.1 renamed its overview commands.  Resolve at load time
+;; so bytecode works with either version, without changing the native map.
+(defalias 'harqin--overview-quit-window
+  (if (fboundp 'herdrel-ui--quit-window)
+      'herdrel-ui--quit-window 'herdrel-ui-quit-window))
+(defalias 'harqin--overview-sort
+  (if (fboundp 'herdrel-ui--agents-toggle-sort)
+      'herdrel-ui--agents-toggle-sort 'herdrel-agents-toggle-sort))
+(defalias 'harqin--overview-all
+  (if (fboundp 'herdrel-ui--agents-toggle-all)
+      'herdrel-ui--agents-toggle-all 'herdrel-agents-toggle-all))
+(defalias 'harqin--overview-finished
+  (if (fboundp 'herdrel-ui--agents-toggle-finished)
+      'herdrel-ui--agents-toggle-finished 'herdrel-agents-toggle-finished))
+(defalias 'harqin--overview-fold
+  (if (fboundp 'herdrel-ui--agents-toggle-fold)
+      'herdrel-ui--agents-toggle-fold 'herdrel-agents-toggle-fold))
+(defalias 'harqin--overview-menu
+  (if (fboundp 'herdrel-ui--agents-menu)
+      'herdrel-ui--agents-menu 'herdrel-agents-menu))
+
+(defun harqin-active-observe ()
+  "Observe the current task without taking over its terminal."
+  (interactive)
+  (herdrel-observe (plist-get (harqin--at-point) :uid)))
+
 (defun harqin-active-quit ()
   "Clear search before quitting Active."
   (interactive)
-  (if (string-empty-p harqin--query) (herdrel-ui-quit-window)
+  (if (string-empty-p harqin--query) (harqin--overview-quit-window)
     (harqin-active-search "")))
 
 (defun harqin--active-markable-p (row)
@@ -419,21 +445,21 @@ Also update the local alias for an exact History match.  Ignore marks."
   "Manage Active terminals.  Only metadata commands use multiple targets."
   [["View"
     ("v" "Toggle preview" harqin-active-preview-mode)
-    ("s" "Cycle sort" herdrel-agents-toggle-sort)
-    ("a" "Toggle shells" herdrel-agents-toggle-all)
-    ("f" "Toggle finished" herdrel-agents-toggle-finished)
-    ("z" "Fold" herdrel-agents-toggle-fold)
+    ("s" "Cycle sort" harqin--overview-sort)
+    ("a" "Toggle shells" harqin--overview-all)
+    ("f" "Toggle finished" harqin--overview-finished)
+    ("z" "Fold" harqin--overview-fold)
     ("G" "Projects" harqin-active-filter-group)]
    ["Selected" :if (lambda () (transient-scope))
     ("p" "Pin" harqin-active-pin)
     ("P" "Unpin" harqin-active-unpin)
     ("u" "Mark unread" harqin-active-unread)]
    ["At point"
-    ("o" "Observe" herdrel-agents-observe)
+    ("o" "Observe" harqin-active-observe)
     ("R" "Rename task" harqin-active-rename)
     ("m" "Set Core group" herdrel-set-group)
     ("N" "Duplicate" herdrel-duplicate)
-    ("H" "Herdrel menu" herdrel-agents-menu)]]
+    ("H" "Herdrel menu" harqin--overview-menu)]]
   (interactive)
   (transient-setup 'harqin-active-menu nil nil :scope (harqin--active-targets)))
 
@@ -448,8 +474,8 @@ Also update the local alias for an exact History match.  Ignore marks."
   (use-local-map
    (define-keymap :parent herdrel-agents-mode-map
      "TAB" #'harqin-show-history "<tab>" #'harqin-show-history
-     "v" #'harqin-active-preview-mode
-     "z" #'herdrel-agents-toggle-fold "g" #'harqin--reconnect
+     "v" #'harqin-active-preview-mode "o" #'harqin-active-observe
+     "z" #'harqin--overview-fold "g" #'harqin--reconnect
      "G" #'harqin-active-filter-group "p" #'harqin-active-filter-group
      "n" #'harqin-new "/" #'harqin-active-search "q" #'harqin-active-quit
      "j" #'harqin--next-session "k" #'harqin--previous-session
