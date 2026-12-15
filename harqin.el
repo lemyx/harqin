@@ -162,9 +162,7 @@ screen repaint is deferred, never protocol replies or terminal input."
            (boundp 'ghostel-timer-delay)
            (bound-and-true-p herdrel-vt--address)
            (harqin--local-terminal-p)
-           herdrel--state
-           (equal "agy" (harqin--cli-name
-                         (herdrel-state-terminal herdrel--state herdrel-vt--address))))
+           (equal "agy" (harqin--cli-name (harqin--runtime-terminal herdrel-vt--address))))
       (let ((ghostel-immediate-redraw-interval 0)
             (ghostel-timer-delay (min 0.016 ghostel-timer-delay)))
         (funcall write-output bytes no-reply))
@@ -174,7 +172,7 @@ screen repaint is deferred, never protocol replies or terminal input."
   '((ghostel-write-output :around harqin--terminal-output)
     (herdrel-agents--agent-p :before-until harqin--active-cli-p)
     (herdrel-agents--render :around harqin--active-decoration)
-    (herdrel-terminal-group :before-until harqin--active-group)))
+    (herdrel-terminal-field :before-until harqin--active-group)))
 
 (defun harqin--enable ()
   "Install the configured integrations."
@@ -197,6 +195,9 @@ screen repaint is deferred, never protocol replies or terminal input."
   (remove-variable-watcher 'harqin-disable-system-input-method #'harqin--im-option-changed)
   (harqin--im-stop)
   (harqin--active-timer nil)
+  (when-let* ((active (get-buffer harqin--active-buffer)))
+    (with-current-buffer active
+      (when harqin-active-preview-mode (harqin-active-preview-mode -1))))
   (remove-hook 'emacs-startup-hook #'harqin--startup)
   (dolist (hook harqin--hooks) (remove-hook (car hook) (cdr hook)))
   (dolist (entry harqin--advice) (advice-remove (car entry) (nth 2 entry)))

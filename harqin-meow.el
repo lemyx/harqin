@@ -21,8 +21,6 @@
 (declare-function meow-normal-mode-p "meow-util" ())
 (declare-function meow-prev "meow-command" (arg))
 (declare-function meow-next "meow-command" (arg))
-(declare-function harqin--cli-name "harqin-core" (record))
-(declare-function harqin--local-terminal-p "harqin-transcript" ())
 (declare-function ghostel--mouse-tracking-p "ghostel-module")
 (declare-function ghostel--mouse-event "ghostel-module")
 
@@ -91,7 +89,7 @@ same callback.  Never let a reply in one terminal unlock another."
        (featurep 'herdrel-ui)
        (harqin--local-terminal-p)
        (herdrel-vt--active-transport)
-       (let ((rec (herdrel-state-terminal herdrel--state herdrel-vt--address)))
+       (let ((rec (harqin--runtime-current herdrel-vt--address)))
          (and (equal (plist-get rec :state) "live")
               (equal (harqin--cli-name rec) "codex")))))
 

@@ -129,7 +129,7 @@
   (let ((address (plist-get live :address)))
     (when (herdrel-address-machine address)
       (user-error "Only local sessions can be assigned"))
-    (let ((rec (herdrel-state-terminal herdrel--state address)))
+    (let ((rec (harqin--runtime-terminal address)))
       (unless (and (equal (plist-get rec :state) "live")
                    (equal (plist-get rec :identity) (plist-get live :identity))
                    (equal (plist-get rec :created_ms) (plist-get live :created_ms))

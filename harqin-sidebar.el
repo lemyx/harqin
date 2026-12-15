@@ -48,7 +48,7 @@
          (title (if state (plist-get row :title) (harqin--title row)))
          (status (if state
                      (propertize (if (equal state "blocked") "!" "●")
-                                 'face (herdrel-agents--section-face state))
+                                 'face (plist-get row :status-face))
                    (plist-get icons (cond ((plist-get row :live) :running)
                                           ((harqin--owner-pid row) :locked)
                                           ((eq 1 (plist-get row :archived)) :archived)
@@ -62,7 +62,7 @@
      start (point)
      (list 'hh-row row 'hh-offset (if state 2 4)
            'hh-key (cons (if state 'active 'history) (plist-get row :uid))
-           'help-echo (if state (concat (herdrel-agents--section-label state) " · "
+           'help-echo (if state (concat (plist-get row :status-label) " · "
                                         (harqin--task-help row))
                         (concat (harqin--status-text row) " · " title))))
     (insert "\n")))
@@ -111,7 +111,7 @@
     (erase-buffer)
     (when harqin-sidebar-show-active
       (insert (propertize "  ACTIVE" 'face 'bold)
-              (propertize (format "  %d\n" (length active)) 'face 'shadow))
+              (propertize (format "  %s\n" (harqin--activity-count (length active))) 'face 'shadow))
       (dolist (row active) (harqin--sidebar-session row nil))
       (insert "\n"))
     (when harqin-sidebar-show-projects (harqin--sidebar-projects))
@@ -149,7 +149,9 @@
     (with-current-buffer sidebar
       ;; Core hook order may differ after reloading a user configuration.
       (let ((live (unless indexed (harqin--live-records))))
-        (when (or indexed (not (equal live harqin--live)))
+        (when (or indexed (not (equal live harqin--live))
+                  (and harqin-sidebar-show-active
+                       (not (eq harqin--displayed-connection (harqin--runtime-connection)))))
           (if indexed (harqin--sidebar-read home) (setq harqin--live live))
           (harqin--sidebar-render))))))
 
@@ -195,13 +197,13 @@
            (addr (plist-get rec :address))
            (herdrel-open-terminal-display 'same-window))
       (when rec
-        (let ((current (and (herdrel-connected-p) (herdrel-state-terminal herdrel--state addr))))
+        (let ((current (harqin--runtime-current addr)))
           (unless (and (equal (plist-get current :state) "live")
                        (harqin--same-terminal-p rec current))
             (user-error "Terminal changed or closed. Refresh with g"))))
       (harqin-sidebar-leave)
       (if rec
-          (herdrel-open-terminal addr :display-action '((display-buffer-same-window)))
+          (harqin--runtime-open addr t)
         (harqin-resume row)))))
 
 (defun harqin-sidebar-refresh ()
