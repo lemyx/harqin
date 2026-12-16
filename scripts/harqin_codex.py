@@ -6,18 +6,20 @@ import math
 import re
 
 BACKOFF = (15, 45, 120)
-TRANSIENT = {"network", "rate", "server"}
+TRANSIENT = {"network", "rate", "server", "routing", "routing_model_403"}
 MESSAGES = {
     "auth": "登录失效或未授权，请在主机检查 Codex 登录。",
     "forbidden": "访问被拒绝（403），请检查服务访问权限和网络。",
     "quota": "额度已用尽，请确认可用额度或重置时间。",
     "rate": "请求被限流（429），请稍后再试。",
     "server": "模型服务暂时不可用（502/503/504）。",
+    "routing": "工作区路由发现失败，请检查模型服务连接。",
+    "routing_model_403": "工作区路由发现失败，同次刷新模型列表收到 HTTP 403。请检查网络及服务访问权限。",
     "network": "网络连接中断或请求超时。",
     "sandbox": "命令隔离失败，请在主机运行沙箱自检。",
     "timeout": "任务超过时间限制，已停止。",
     "format": "未收到有效的结构化回复。",
-    "unknown": "执行失败，原因未识别，请用 /doctor 检查主机。",
+    "unknown": "执行失败，原因未识别，请在主机核对 CLI 和服务日志。",
 }
 
 
@@ -40,6 +42,8 @@ def classify(text):
         return Failure("auth")
     if re.search(r"\b403\b|forbidden|access denied", text):
         return Failure("forbidden")
+    if "workspace routing discovery failed" in text:
+        return Failure("routing")
     if "sandbox" in text or "bubblewrap" in text:
         return Failure("sandbox")
     if re.search(r"\b429\b|too many requests|rate.limit", text):
@@ -64,7 +68,15 @@ def tail(stream):
 
 
 def failure(events, stderr):
-    """Ignore command output, agent text and recoverable model discovery warnings."""
+    """A model-list warning is context only and never determines retryability."""
+    reason = terminal_error(events, stderr)
+    if reason.category == "routing" and re.search(
+            r"failed to refresh available models: unexpected status 403\b", tail(stderr), re.I):
+        return Failure("routing_model_403")
+    return reason
+
+
+def terminal_error(events, stderr):
     last = ""
     for line in tail(events).splitlines():
         try:

@@ -30,6 +30,15 @@ class Diagnostics(unittest.TestCase):
                             ("429 try again in 2100ms", 3)]:
             self.assertEqual(codex.classify(text), codex.Failure("rate", delay))
 
+    def test_routing_failure_distinguishes_model_list_warning_from_terminal_403(self):
+        events = io.BytesIO(b'{"type":"turn.failed","error":{"message":"workspace routing discovery failed"}}')
+        stderr = io.BytesIO(b"ERROR manager: failed to refresh available models: unexpected status 403 Forbidden")
+        self.assertEqual(codex.failure(events, io.BytesIO()).category, "routing")
+        reason = codex.failure(events, stderr)
+        self.assertIn(reason.category, codex.TRANSIENT)
+        self.assertIn("403", reason.message)
+        self.assertNotIn(codex.classify("workspace routing discovery failed: 403").category, codex.TRANSIENT)
+
     def test_use_terminal_error_only(self):
         events = io.BytesIO()
         events.write(b"x" * 80000 + b'\n{"type":"item.completed","text":"timeout"}\n')
