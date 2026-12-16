@@ -20,7 +20,7 @@ SHA = "a1" * 20
 class Grammar(unittest.TestCase):
     def test_commands(self):
         for verb in ("/help", "/review", "/plan", "/implement", "/test", "/pr", "/ci",
-                     "/status", "/stop", "/resume", "/retry", "/review-pr", "/fix"):
+                     "/doctor", "/status", "/stop", "/resume", "/retry", "/review-pr", "/fix"):
             self.assertEqual(commands.parse(verb), verb)
         for agent in ("codex", "kiro", "agy", "claude"):
             line = "/implement " + agent

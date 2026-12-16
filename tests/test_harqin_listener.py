@@ -299,6 +299,59 @@ class Listener(unittest.TestCase):
         self.assertIn("/implement", self.sent[0])
         self.assertIn("暂停 是", self.sent[2])
 
+    def test_doctor_is_private_and_preserves_failed_task(self):
+        self.add(request(7, "/plan"))
+        with patch.object(worker, "execute", side_effect=worker.Blocked("失败")):
+            self.poll()
+        self.add(request(10, "/doctor"))
+        with self.fake_codex(), patch.object(listener.doctor, "command", return_value="private-output"), \
+                patch.object(worker, "invoke", return_value=dict(done=True, summary="OK")) as invoke:
+            self.poll()
+            self.poll()
+        invoke.assert_called_once()
+        work, prompt, _, writable, _ = invoke.call_args.args
+        self.assertFalse(writable)
+        self.assertFalse(work.exists())
+        self.assertNotIn(self.item["title"], prompt)
+        self.assertNotIn("private-output", self.sent[-1])
+        self.assertIn("模型请求 · 通过", self.sent[-1])
+        self.assertIn("失败 1", self.sent[-1])
+        self.assertIn("尚未创建", self.sent[-1])
+        self.assertEqual(len(self.sent), 3)
+        state = commands.dispatch(42, [(15, "/retry")], commands.state_path())
+        self.assertEqual(state["action"], "/plan")
+
+    def test_doctor_skips_model_on_bad_sandbox_or_login(self):
+        with patch.object(worker, "invoke") as invoke, patch.object(
+                listener.doctor, "command", return_value=None), patch.object(
+                worker, "check_sandbox", side_effect=worker.Blocked("private")):
+            self.add(request(7, "/doctor"))
+            self.poll()
+            invoke.assert_not_called()
+        self.assertIn("沙箱 · 未通过", self.sent[-1])
+        self.assertIn("登录 · 未确认", self.sent[-1])
+        self.assertNotIn("private", self.sent[-1])
+
+    def test_doctor_never_echoes_probe_response_or_retries(self):
+        with patch.object(worker, "invoke", side_effect=[
+                worker.CodexError(worker.codex.Failure("network"), 1),
+                dict(done=True, summary="private")]) as invoke:
+            self.assertIn("超时", listener.doctor.probe(lambda: None))
+            self.assertEqual(listener.doctor.probe(lambda: None), "回复格式异常")
+            self.assertEqual(invoke.call_count, 2)
+        with self.assertRaises(ValueError):
+            commands.parse("/doctor --run")
+
+    def test_statistics_exclude_old_results_and_no_legacy_state_reset(self):
+        self.db.execute("DROP TABLE task_results")
+        self.db.execute("INSERT INTO tested VALUES (42, ?)", (SHA,))
+        self.assertIn("尚无", listener.doctor.statistics(self.db))
+        listener.setup(self.db, False)
+        self.assertEqual(self.db.execute("SELECT sha FROM tested").fetchone()[0], SHA)
+        self.db.execute("INSERT INTO task_results VALUES (0, 'failed')")
+        listener.doctor.record(self.db, "done")
+        self.assertEqual(listener.doctor.statistics(self.db), "成功 1，失败 0，停止 0")
+
     def test_command_claimed_once_and_result_recorded(self):
         self.add(request(7, "/implement"))
         with patch.object(worker, "execute", return_value="已完成") as execute:
@@ -472,6 +525,19 @@ class Listener(unittest.TestCase):
                 patch.object(worker, "wait_for_retry") as wait:
             worker.request_model(self.root, 42, "/ask", "", lambda: None, False)
             self.assertEqual(wait.call_args.args[0], 60)
+
+    def test_write_retry_runs_tests_and_commit_stage_once(self):
+        self.local_repo()
+        self.add(request(7, "/implement"))
+        failure = worker.CodexError(worker.codex.Failure("routing"), 1)
+        with patch.object(worker, "invoke", side_effect=[failure, dict(done=True, summary="完成")]) as invoke, \
+                patch.object(worker, "test_and_record", return_value="通过") as tests, \
+                patch.object(worker.time, "sleep"):
+            self.poll()
+            self.poll()
+        self.assertEqual(invoke.call_count, 2)
+        tests.assert_called_once()
+        self.assertEqual(listener.doctor.statistics(self.db), "成功 1，失败 0，停止 0")
 
     def test_retry_never_replays_edits_or_publication(self):
         self.local_repo()

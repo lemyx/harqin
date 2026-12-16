@@ -23,6 +23,7 @@ COMMANDS = {
     "/plan [正文]": "整理方案和验收清单，可附多行正文",
     "/implement [codex|claude|kiro|agy]": "按确认的方案在本机开发、测试和提交",
     "/test [SHA]": "在任务提交上运行本机测试",
+    "/doctor": "检查本机监听器、登录和沙箱，发起一次最小模型请求",
     "/status": "报告本机进度和阻塞项",
     "/stop": "在安全检查点暂停任务，保留改动",
     "/resume": "解除暂停，等待下一条命令",
@@ -34,7 +35,7 @@ COMMANDS = {
     "/fix": "在原分支本地修复已确认的评审意见并测试",
 }
 USAGE = {key.split()[0]: key for key in COMMANDS}
-QUERIES = {"/help", "/status", "/ci", "/ask"}
+QUERIES = {"/doctor", "/help", "/status", "/ci", "/ask"}
 NOTES = re.compile(r"(/review|/plan)(?:$| |\r?\n)")
 
 

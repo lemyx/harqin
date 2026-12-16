@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harqin_commands as commands
 import harqin_github as github
+import harqin_doctor as doctor
 import harqin_worker as worker
 
 
@@ -54,6 +55,7 @@ def post(number, body, marker):
 
 def setup(db, initialize):
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS task_results (finished INTEGER NOT NULL, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS activation (id INTEGER PRIMARY KEY, since TEXT);
         CREATE TABLE IF NOT EXISTS seen (issue INTEGER PRIMARY KEY, version TEXT);
         CREATE TABLE IF NOT EXISTS events (
@@ -192,6 +194,10 @@ def run_task(db, issue, comments, task, token):
         if verb == "/help":
             body = "### Harqin 命令\n\n" + "\n".join(
                 f"- `{name}`　{hint}" for name, hint in commands.COMMANDS.items())
+        elif verb == "/doctor":
+            guard()
+            body = doctor.report(db, number, guard)
+            guard()
         elif verb == "/status":
             tested = db.execute("SELECT sha FROM tested WHERE issue=?", (number,)).fetchone()
             body = (f"最近任务 `{task['job'] or '无'}`，状态 `{task['result'] or '空闲'}`。"
@@ -216,6 +222,8 @@ def run_task(db, issue, comments, task, token):
         print(f"#{number}: {type(exc).__name__}", file=sys.stderr)
         body = ("处理受阻。请检查本机服务和工作目录。" if not isinstance(exc, worker.Blocked)
                 else str(exc))
+    if verb in doctor.MODEL_TASKS:
+        doctor.record(db, result)
     if active:
         commands.dispatch(number, [], commands.state_path(), finish=(cid, result))
     db.execute("UPDATE events SET body=? WHERE issue=? AND event=?", (body, number, event))
@@ -239,12 +247,16 @@ def cycle(db, since):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--doctor", action="store_true", help="check health with a minimal live model request")
     mode.add_argument("--check", action="store_true", help="list eligible issues without acting")
     mode.add_argument("--check-sandbox", action="store_true", help="test local Codex isolation offline")
     mode.add_argument("--init", action="store_true", help="ignore existing history on first use")
     mode.add_argument("--once", action="store_true", help="run one live cycle")
     args = parser.parse_args()
     os.umask(0o077)
+    if args.doctor:
+        print(doctor.local_report())
+        return
     if args.check_sandbox:
         try:
             worker.check_sandbox()
