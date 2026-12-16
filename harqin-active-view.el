@@ -158,7 +158,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
         (insert (propertize
                  (harqin--clean (pcase name
                                   ("PROJECT" (plist-get row :project))
-                                  ("DURATION" (herdrel-agents--status-duration rec now))
+                                  ("DURATION" (harqin--runtime-duration rec now))
                                   ("MACHINE" (or (herdrel-terminal-field rec 'machine) "Local"))
                                   ("ID" (let ((address (plist-get row :uid)))
                                             (if (assoc "MACHINE" columns)
@@ -329,9 +329,7 @@ Also update the local alias for an exact History match.  Ignore marks."
          (uid (plist-get row :history-uid))
          (home harqin--active-home)
          (core (harqin--runtime-core-id))
-         (identity (plist-get rec :identity))
-         (created (plist-get rec :created_ms))
-         (pid (plist-get rec :pid))
+         (instance (harqin--terminal-instance rec))
          (old (or (herdrel-state-label rec "herdrel.name") "")))
     (unless (and harqin--active-home (harqin--active-markable-p row))
       (user-error "Select a live terminal"))
@@ -345,9 +343,7 @@ Also update the local alias for an exact History match.  Ignore marks."
       (let ((current (harqin--runtime-current addr)))
         (unless (and (equal core (harqin--runtime-core-id))
                      (equal (plist-get current :state) "live")
-                     (equal identity (plist-get current :identity))
-                     (equal created (plist-get current :created_ms))
-                     (equal pid (plist-get current :pid))
+                     (equal instance (harqin--terminal-instance current))
                      (equal old (or (herdrel-state-label current "herdrel.name") "")))
           (user-error "Terminal changed or exited. Refresh with g and try again"))
         (when uid

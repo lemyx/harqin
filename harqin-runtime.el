@@ -59,8 +59,7 @@ The previous snapshot survives unexpected loss until reconnection."
   "Identify REC within one connection, rejecting stale terminal addresses."
   (let* ((address (plist-get rec :address))
          (current (harqin--runtime-current address)))
-    (when (and current (harqin--same-terminal-p rec current)
-               (equal (plist-get rec :created_ms) (plist-get current :created_ms)))
+    (when (and current (harqin--same-terminal-p rec current))
       (list herdrel--conn address (plist-get rec :identity) (plist-get rec :pid)
             (plist-get rec :created_ms) (plist-get rec :state)))))
 
@@ -106,10 +105,22 @@ Never attach, scroll through application history, or retry a failed read."
                                :include-finished herdrel-agents--show-finished))
 
 (defun harqin--runtime-status (rec)
-  "Return canonical urgency and presentation fields for REC."
-  (let ((state (herdrel-agents--canonical-status rec)))
-    (list :state state :status-label (herdrel-agents--section-label state)
-          :status-face (herdrel-agents--section-face state))))
+  "Map Herdrel's public status word to Harqin's Active and Sidebar fields."
+  (pcase (if (equal (plist-get rec :state) "finished")
+             'finished
+           (herdrel-terminal-status-word rec))
+    ('finished '(:state "finished" :status-label "Finished" :status-face herdrel-status-idle))
+    ((or "blocked" "error")
+     '(:state "blocked" :status-label "Needs you" :status-face herdrel-status-blocked))
+    ("done" '(:state "done" :status-label "Done" :status-face herdrel-status-done))
+    ("working" '(:state "working" :status-label "Working" :status-face herdrel-status-working))
+    (_ '(:state "idle" :status-label "Idle" :status-face herdrel-status-idle))))
+
+(defun harqin--runtime-duration (rec now)
+  "Show the native duration for REC at NOW when the formatter is available."
+  (if (fboundp 'herdrel-agents--status-duration)
+      (herdrel-agents--status-duration rec now)
+    ""))
 
 (defun harqin--runtime-each-buffer (function)
   "Call FUNCTION with each attached buffer and its current record."
@@ -137,10 +148,14 @@ Never attach, scroll through application history, or retry a failed read."
             (herdrel-ensure-connected))))
     (error (message "Harqin Active unavailable · %s" (error-message-string err)))))
 
+(defun harqin--terminal-instance (rec)
+  "Snapshot the fields identifying REC independently of its changing status."
+  (list (plist-get rec :address) (plist-get rec :identity)
+        (plist-get rec :pid) (plist-get rec :created_ms)))
+
 (defun harqin--same-terminal-p (old current)
-  "Reject a reused Core address if the terminal identity or PID changed."
-  (cl-every (lambda (field) (equal (plist-get old field) (plist-get current field)))
-            '(:address :identity :pid)))
+  "Reject reused addresses, including reuse of a PID by a newer process."
+  (equal (harqin--terminal-instance old) (harqin--terminal-instance current)))
 
 (defun harqin--cli-name (rec)
   "Recognize local CLI launches before their first Core status report."
@@ -190,6 +205,59 @@ publishes its session ID.  A labeling failure must never rerun the CLI."
                         (error-message-string err)))))
     terminal))
 
+(defvar-local harqin--draft-target nil
+  "Original terminal key for a Harqin draft, or `unverified' until rebound.")
+
+(defun harqin--draft-key (address)
+  "Snapshot ADDRESS without retaining the mutable terminal record."
+  (let* ((rec (harqin--runtime-current address))
+         (pid (plist-get rec :pid))
+         (id (plist-get rec :identity))
+         (created (plist-get rec :created_ms)))
+    (when (and herdrel--conn herdrel--core-id address
+               (equal address (plist-get rec :address))
+               (equal (plist-get rec :state) "live")
+               (integerp pid) (> pid 0)
+               (or (and (stringp id) (not (string-empty-p id)))
+                   (and (integerp created) (> created 0))))
+      (list herdrel--conn herdrel--core-id (harqin--terminal-instance rec)))))
+
+(defun harqin--check-draft-target ()
+  "Refuse delivery to a stale target, leaving the editable draft intact."
+  (when harqin--draft-target
+    (let ((now (harqin--draft-key herdrel-compose--target)))
+      (unless (and now (eq (car now) (car-safe harqin--draft-target))
+                   (equal now harqin--draft-target))
+        (user-error "Draft not sent. Check the terminal and reselect it with C-c C-t")))))
+
+(defun harqin--rebind-draft-target (address)
+  "Capture a new key only after an explicit Compose change to ADDRESS."
+  (when harqin--draft-target
+    (setq harqin--draft-target (or (harqin--draft-key address) 'unverified))))
+
+(defun harqin--release-draft ()
+  "Remove temporary Compose advice when the last Harqin draft closes."
+  (setq harqin--draft-target nil)
+  (unless (seq-some (lambda (buf) (buffer-local-value 'harqin--draft-target buf))
+                    (buffer-list))
+    (advice-remove 'herdrel-compose-send #'harqin--check-draft-target)
+    (advice-remove 'herdrel-compose-change-target #'harqin--rebind-draft-target)))
+
+(defun harqin--open-context-draft (compose address task)
+  "Snapshot ADDRESS before COMPOSE opens TASK for editing.
+Keep guarding the draft even if Harqin global mode is later disabled."
+  (let* ((key (harqin--draft-key address))
+         (draft (funcall compose address task)))
+    (with-current-buffer draft
+      ;; Reserve a separate buffer so reopening native Compose cannot reset
+      ;; the mode and its local protection while the draft is still pending.
+      (rename-buffer (format "*Harqin review: %s*" address) t)
+      (setq-local harqin--draft-target (or key 'unverified))
+      (add-hook 'kill-buffer-hook #'harqin--release-draft nil t)
+      (add-hook 'change-major-mode-hook #'harqin--release-draft nil t)
+      (advice-add 'herdrel-compose-send :before #'harqin--check-draft-target)
+      (advice-add 'herdrel-compose-change-target :after #'harqin--rebind-draft-target))))
+
 (defun harqin--context-starting-p (err)
   "Recognize only Core's explicit refusal before any text was entered."
   (let ((data (alist-get 'jsonrpc-error-data (cdr err))))
@@ -203,8 +271,8 @@ publishes its session ID.  A labeling failure must never rerun the CLI."
   (pcase-let* ((`(,address . ,buffer) terminal)
                (connection herdrel--conn)
                (record (harqin--runtime-terminal address))
-               (identity (plist-get record :identity))
-               (pid (plist-get record :pid))
+               (instance (and (plist-get record :identity) (plist-get record :pid)
+                              (harqin--terminal-instance record)))
                (retry t))
     (catch 'done
       (while t
@@ -215,7 +283,7 @@ publishes its session ID.  A labeling failure must never rerun the CLI."
              (user-error "Context delivery to %s unconfirmed. Check the terminal before retrying (%s)"
                          address (or (alist-get 'jsonrpc-error-message (cdr err)) "RPC failure")))
            ;; Never force input through a login, trust prompt, or user draft.
-           (unless (and retry identity pid (sit-for 0.5)
+           (unless (and retry instance (sit-for 0.5)
                         (eq connection herdrel--conn) (herdrel-connected-p)
                         (buffer-live-p buffer)
                         (with-current-buffer buffer
@@ -224,8 +292,7 @@ publishes its session ID.  A labeling failure must never rerun the CLI."
                                (not herdrel-vt--last-user-input-time)))
                         (let ((now (harqin--runtime-terminal address)))
                           (and (equal (plist-get now :state) "live")
-                               (equal (plist-get now :identity) identity)
-                               (equal (plist-get now :pid) pid))))
+                               (equal (harqin--terminal-instance now) instance))))
              (user-error "Context not sent. Check %s for startup or authorization prompts" address))
            (setq retry nil)))))))
 
