@@ -28,6 +28,18 @@
       (should (equal remote (harqin--runtime-current "box/t1")))
       (should (equal local (harqin--runtime-find-local #'identity))))))
 
+(ert-deftest harqin-test-runtime-reused-address ()
+  "Reject a replacement even if the address, identity and PID were reused."
+  (let* ((old '(:address "t1" :state "live" :identity "same" :pid 20 :created_ms 1))
+         (new (append '(:created_ms 2) old))
+         (row (list :temporary t :live old)))
+    (cl-letf (((symbol-function 'harqin--runtime-current) (lambda (_) new))
+              ((symbol-function 'harqin--writer) #'ignore)
+              ((symbol-function 'harqin--runtime-open)
+               (lambda (&rest _) (ert-fail "Attached to a replacement"))))
+      (should-not (harqin--runtime-screen-key old))
+      (should-error (harqin-resume row) :type 'user-error))))
+
 (ert-deftest harqin-test-runtime-public-terminal-api ()
   "Do not interpret a missing address as a query for every terminal."
   (let (queries write)
@@ -778,7 +790,8 @@
                       (jsonrpc-error-message . "t11 is still starting: its output has not settled")
                       (jsonrpc-error-data :hint "nothing was typed; check hc read t11, then retry"
                                           :kind "unavailable")))
-           (record '(:state "live" :identity "first" :pid 11))
+           (original '(:state "live" :identity "first" :pid 11 :created_ms 10))
+           (record original)
            (calls 0) (runs 0) (imports 0) response)
       (setq-local herdrel-vt--conn herdrel--conn herdrel-vt--address "t11")
       (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
@@ -802,6 +815,10 @@
                    (when (or (= calls 1) (eq response 'twice))
                      (pcase response
                        ('restarted (setq record '(:state "live" :identity "new" :pid 12)))
+                       ('reused (setq record (append '(:created_ms 11) original)))
+                       ('finished (setq record (append '(:state "finished") original)))
+                       ('missing (setq record nil))
+                       ('reconnected (setq herdrel--conn 'other-connection))
                        ('typed (setq-local herdrel-vt--last-user-input-time 123)))
                      (signal 'jsonrpc-error
                              (if (eq response 'timeout)
@@ -809,8 +826,8 @@
                                startup))))))
         (should (equal (harqin--launch "codex" "/tmp/" nil "source") terminal))
         (should (equal (list calls runs imports) '(2 1 1)))
-        (dolist (outcome '(twice timeout restarted typed))
-          (setq calls 0 response outcome)
+        (dolist (outcome '(twice timeout restarted reused finished missing reconnected typed))
+          (setq calls 0 response outcome record original herdrel--conn 'test-connection)
           (should-error (harqin--send-context terminal "sample") :type 'user-error)
           (should (eq calls (if (eq outcome 'twice) 2 1))))))))
 
