@@ -357,7 +357,7 @@ Also update the local alias for an exact History match.  Ignore marks."
                          (equal (plist-get row :alias) (plist-get now :alias)))
               (user-error "Session changed. Refresh with g and try again")))))
       (unless (equal old name)
-        (herdrel-rename-terminal addr name))
+        (harqin--runtime-rename addr name))
       (when (and uid (not (equal name (or (plist-get row :alias) ""))))
         (with-current-buffer home
           (harqin--call "alias" name uid)
