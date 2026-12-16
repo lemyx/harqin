@@ -105,10 +105,22 @@ Never attach, scroll through application history, or retry a failed read."
                                :include-finished herdrel-agents--show-finished))
 
 (defun harqin--runtime-status (rec)
-  "Return canonical urgency and presentation fields for REC."
-  (let ((state (herdrel-agents--canonical-status rec)))
-    (list :state state :status-label (herdrel-agents--section-label state)
-          :status-face (herdrel-agents--section-face state))))
+  "Map Herdrel's public status word to Harqin's Active and Sidebar fields."
+  (pcase (if (equal (plist-get rec :state) "finished")
+             'finished
+           (herdrel-terminal-status-word rec))
+    ('finished '(:state "finished" :status-label "Finished" :status-face herdrel-status-idle))
+    ((or "blocked" "error")
+     '(:state "blocked" :status-label "Needs you" :status-face herdrel-status-blocked))
+    ("done" '(:state "done" :status-label "Done" :status-face herdrel-status-done))
+    ("working" '(:state "working" :status-label "Working" :status-face herdrel-status-working))
+    (_ '(:state "idle" :status-label "Idle" :status-face herdrel-status-idle))))
+
+(defun harqin--runtime-duration (rec now)
+  "Show the native duration for REC at NOW when the formatter is available."
+  (if (fboundp 'herdrel-agents--status-duration)
+      (herdrel-agents--status-duration rec now)
+    ""))
 
 (defun harqin--runtime-each-buffer (function)
   "Call FUNCTION with each attached buffer and its current record."

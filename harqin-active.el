@@ -61,7 +61,7 @@
   (when-let* ((buf (get-buffer harqin--active-buffer))
               ((get-buffer-window buf t)))
     (with-current-buffer buf
-      (when harqin--active-home (herdrel-agents--render)))))
+      (when harqin--active-home (harqin--render)))))
 
 (defun harqin--active-timer (enable)
   "Start or stop the refresh timer of Harqin's Active buffer."

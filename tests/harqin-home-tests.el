@@ -40,6 +40,26 @@
       (should-not (harqin--runtime-screen-key old))
       (should-error (harqin-resume row) :type 'user-error))))
 
+(ert-deftest harqin-test-runtime-overview-status ()
+  "Keep Harqin rows aligned with native priority groups across Herdrel versions."
+  (let ((herdrel-agents--sort 'priority)
+        (herdrel-agents--show-finished t)
+        (herdrel-agents--show-all t)
+        (herdrel-agents--changed (make-hash-table :test 'equal)))
+    (dolist (item '(("blocked" :status "error") ("blocked" :status "blocked")
+                    ("working" :status "working") ("idle" :status "done")
+                    ("done" :turn 2 :labels (:herdr.seen "1"))
+                    ("finished" :state "finished" :status "working")
+                    ("idle" :status "unknown")))
+      (let* ((rec (append (cdr item) '(:address "t1" :state "live")))
+             (row (harqin--runtime-status rec))
+             (model (harqin--runtime-groups (list rec) (float-time)))
+             (section (car (plist-get model :groups))))
+        (should (equal (plist-get row :state) (car item)))
+        (should (equal (plist-get section :state) (plist-get row :state)))
+        (should (equal (plist-get section :label) (plist-get row :status-label)))
+        (should (facep (plist-get row :status-face)))))))
+
 (ert-deftest harqin-test-runtime-public-terminal-api ()
   "Do not interpret a missing address as a query for every terminal."
   (let (queries write)

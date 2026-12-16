@@ -158,7 +158,7 @@ Keep children that need input visible.  REVEAL opens just the target path."
         (insert (propertize
                  (harqin--clean (pcase name
                                   ("PROJECT" (plist-get row :project))
-                                  ("DURATION" (herdrel-agents--status-duration rec now))
+                                  ("DURATION" (harqin--runtime-duration rec now))
                                   ("MACHINE" (or (herdrel-terminal-field rec 'machine) "Local"))
                                   ("ID" (let ((address (plist-get row :uid)))
                                             (if (assoc "MACHINE" columns)
