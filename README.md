@@ -381,6 +381,6 @@ Linux 支持本机写入进程检测，其他系统暂不提供同等检查。�
 
 - [贡献指南](CONTRIBUTING.md) 介绍开发环境和测试流程。安装依赖与 Ghostel 原生模块后运行 `make test` 进行本地验证，有图形环境时再运行 `make test-gui` 检查界面。
 - [兼容性检查](.github/COMPATIBILITY.md) 说明 CI 如何分别验证固定版本与最新上游 Herdrel。
-- 维护者可选用 [本机 Issue 监听器](docs/issue-listener.md) 接收任务。提问、评审、实现和发布的授权范围见 [Issue 命令协议](docs/slash-commands.md) 文档。
+- 维护者可选用 [本机 Issue 监听器](docs/issue-listener.md) 接收任务。临时网络故障会触发有限重试。单独发 `/doctor` 可用一次最小模型请求检查连接，发 `/help` 可免费确认监听器是否在线。提问、评审、实现和发布的授权范围见 [Issue 命令协议](docs/slash-commands.md) 文档。
 
 Harqin 代码采用 [GPL-3.0-or-later](LICENSE) 许可。四个 Agent 图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 的 `@lobehub/icons-static-svg` 1.107.0 版本，单独保留 [MIT 许可](icons/LICENSE) 声明。

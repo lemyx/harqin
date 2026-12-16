@@ -20,7 +20,7 @@ SHA = "a1" * 20
 class Grammar(unittest.TestCase):
     def test_commands(self):
         for verb in ("/help", "/review", "/plan", "/implement", "/test", "/pr", "/ci",
-                     "/status", "/stop", "/resume", "/retry", "/review-pr", "/fix"):
+                     "/doctor", "/status", "/stop", "/resume", "/retry", "/review-pr", "/fix"):
             self.assertEqual(commands.parse(verb), verb)
         for agent in ("codex", "kiro", "agy", "claude"):
             line = "/implement " + agent
@@ -31,7 +31,18 @@ class Grammar(unittest.TestCase):
     def test_ask_canonicalizes_only_the_command(self):
         for body in ("/ask", "/ask 为什么？", "/ask\n为什么？\n第二问", "/ask\r\n/pr"):
             self.assertEqual(commands.parse(body), "/ask")
-        for body in ("/asking", "/ask-me", "/ASK text", "/ask\tquestion", "/plan\n/ask"):
+        for body in ("/asking", "/ask-me", "/ASK text", "/ask\tquestion", "/fix\n/ask"):
+            with self.assertRaises(ValueError):
+                commands.parse(body)
+
+    def test_review_and_plan_accept_only_delimited_notes(self):
+        for verb in ("/review", "/plan"):
+            for suffix in (" 重点\n- 验收", "\n/ask", "\r\n/pr", " " + "字" * 8000):
+                self.assertEqual(commands.parse(verb + suffix), verb)
+            for suffix in ("ing", "-extra", "\ttext", "\n" + "字" * 8001):
+                with self.assertRaises(ValueError):
+                    commands.parse(verb + suffix)
+        for body in ("/review-pr\n正文", "/implement\n正文", "/pr\n正文"):
             with self.assertRaises(ValueError):
                 commands.parse(body)
 

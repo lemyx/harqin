@@ -19,10 +19,11 @@ API = "https://api.github.com/repos/" + REPO
 COMMANDS = {
     "/help": "列出命令和权限",
     "/ask [问题]": "只读回答问题，省略问题时回答维护者上一条普通留言",
-    "/review": "评审需求，列出风险和待确认项",
-    "/plan": "整理方案和验收清单",
+    "/review [正文]": "评审需求，列出风险和待确认项，可附多行正文",
+    "/plan [正文]": "整理方案和验收清单，可附多行正文",
     "/implement [codex|claude|kiro|agy]": "按确认的方案在本机开发、测试和提交",
     "/test [SHA]": "在任务提交上运行本机测试",
+    "/doctor": "检查本机监听器、登录和沙箱，发起一次最小模型请求",
     "/status": "报告本机进度和阻塞项",
     "/stop": "在安全检查点暂停任务，保留改动",
     "/resume": "解除暂停，等待下一条命令",
@@ -34,16 +35,28 @@ COMMANDS = {
     "/fix": "在原分支本地修复已确认的评审意见并测试",
 }
 USAGE = {key.split()[0]: key for key in COMMANDS}
-QUERIES = {"/help", "/status", "/ci", "/ask"}
+QUERIES = {"/doctor", "/help", "/status", "/ci", "/ask"}
+NOTES = re.compile(r"(/review|/plan)(?:$| |\r?\n)")
+
+
+def requirements(body, verb):
+    """Read notes from the same verified comment, never as another command."""
+    return body.lstrip("\r\n")[len(verb):].strip()
 
 
 def parse(body):
-    """Only a standalone, unindented command can be a request."""
+    """Return a canonical command without any free-form comment text."""
     line = body.strip("\r\n").rstrip(" \t")
     if not line.startswith("/"):
         return None
     if re.match(r"/ask(?:$| |\r?\n)", line):
         return "/ask"
+    match = NOTES.match(line)
+    if match:
+        verb = match[1]
+        if len(requirements(line, verb)) > 8000:
+            raise ValueError(f"{verb} 正文最多 8000 字符")
+        return verb
     command, _, arg = line.partition(" ")
     if command in USAGE:
         if not arg:
@@ -57,7 +70,8 @@ def parse(body):
         if command in ("/test", "/pr", "/ci", "/ready") and re.fullmatch("[0-9a-f]{40}", arg):
             return line
     # Do not echo potentially sensitive or executable comment text.
-    raise ValueError("Invalid command. Use " + USAGE.get(command, "/help"))
+    name = line.split()[0]
+    raise ValueError("命令格式有误，用法为 " + USAGE.get(name, "/help"))
 
 
 def fetch(url):
@@ -73,6 +87,12 @@ def requests_for(number):
         with github.access() as token:
             return snapshot(number, lambda path: github.api(github.ROOT + path, token))
     return snapshot(number, lambda path: fetch(API + path))
+
+
+def owner_comment(item, owner):
+    user = item.get("user") or {}
+    return (user.get("type") == "User" and user.get("id") == owner["id"]
+            and not item.get("performed_via_github_app"))
 
 
 def discussion(number, get):
@@ -95,9 +115,7 @@ def discussion(number, get):
         raise ValueError("Comment history changed or incomplete. Read the issue again")
     original = []
     for item in comments:
-        user = item.get("user") or {}
-        if (user.get("type") != "User" or user.get("id") != owner["id"]
-                or item.get("performed_via_github_app")
+        if (not owner_comment(item, owner)
                 or not item.get("created_at") or item["created_at"] != item["updated_at"]):
             continue
         original.append(item)
