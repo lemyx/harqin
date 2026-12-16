@@ -190,6 +190,59 @@ publishes its session ID.  A labeling failure must never rerun the CLI."
                         (error-message-string err)))))
     terminal))
 
+(defvar-local harqin--draft-target nil
+  "Original terminal key for a Harqin draft, or `unverified' until rebound.")
+
+(defun harqin--draft-key (address)
+  "Snapshot ADDRESS without retaining the mutable terminal record."
+  (let* ((rec (harqin--runtime-current address))
+         (pid (plist-get rec :pid))
+         (id (plist-get rec :identity))
+         (created (plist-get rec :created_ms)))
+    (when (and herdrel--conn herdrel--core-id address
+               (equal address (plist-get rec :address))
+               (equal (plist-get rec :state) "live")
+               (integerp pid) (> pid 0)
+               (or (and (stringp id) (not (string-empty-p id)))
+                   (and (integerp created) (> created 0))))
+      (list herdrel--conn herdrel--core-id address id pid created))))
+
+(defun harqin--check-draft-target ()
+  "Refuse delivery to a stale target, leaving the editable draft intact."
+  (when harqin--draft-target
+    (let ((now (harqin--draft-key herdrel-compose--target)))
+      (unless (and now (eq (car now) (car-safe harqin--draft-target))
+                   (equal now harqin--draft-target))
+        (user-error "Draft not sent. Check the terminal and reselect it with C-c C-t")))))
+
+(defun harqin--rebind-draft-target (address)
+  "Capture a new key only after an explicit Compose change to ADDRESS."
+  (when harqin--draft-target
+    (setq harqin--draft-target (or (harqin--draft-key address) 'unverified))))
+
+(defun harqin--release-draft ()
+  "Remove temporary Compose advice when the last Harqin draft closes."
+  (setq harqin--draft-target nil)
+  (unless (seq-some (lambda (buf) (buffer-local-value 'harqin--draft-target buf))
+                    (buffer-list))
+    (advice-remove 'herdrel-compose-send #'harqin--check-draft-target)
+    (advice-remove 'herdrel-compose-change-target #'harqin--rebind-draft-target)))
+
+(defun harqin--open-context-draft (compose address task)
+  "Snapshot ADDRESS before COMPOSE opens TASK for editing.
+Keep guarding the draft even if Harqin global mode is later disabled."
+  (let* ((key (harqin--draft-key address))
+         (draft (funcall compose address task)))
+    (with-current-buffer draft
+      ;; Reserve a separate buffer so reopening native Compose cannot reset
+      ;; the mode and its local protection while the draft is still pending.
+      (rename-buffer (format "*Harqin review: %s*" address) t)
+      (setq-local harqin--draft-target (or key 'unverified))
+      (add-hook 'kill-buffer-hook #'harqin--release-draft nil t)
+      (add-hook 'change-major-mode-hook #'harqin--release-draft nil t)
+      (advice-add 'herdrel-compose-send :before #'harqin--check-draft-target)
+      (advice-add 'herdrel-compose-change-target :after #'harqin--rebind-draft-target))))
+
 (defun harqin--context-starting-p (err)
   "Recognize only Core's explicit refusal before any text was entered."
   (let ((data (alist-get 'jsonrpc-error-data (cdr err))))

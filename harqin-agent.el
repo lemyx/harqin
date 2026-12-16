@@ -263,7 +263,7 @@ settings.  Fork commands must never identify their parent as live."
                            project :argv (harqin--launch-argv spec program (or args (cdr argv)))
                            :cwd cwd
                            :group (when root (herdrel-project-name root)))))
-            (cond (compose (funcall compose (car terminal) task))
+            (cond (compose (harqin--open-context-draft compose (car terminal) task))
                   (task (harqin--send-context terminal task)))
             (when (and args (equal agent "codex"))
               (message "Codex · History imported as context. Read it with M-x harqin-view-terminal"))
