@@ -37,7 +37,7 @@ Harqin 是 [Herdrel](https://github.com/ChyuWei/herdrel) 的 Emacs 扩展。底�
 | 使用实时终端 | 支持动态模块的 Emacs、Herdr Core 的 `hc` 命令、匹配的 Ghostel 原生模块和要使用的 Agent CLI |
 | 渲染 Markdown | Emacs 31.1 或更高版本、Tree-sitter 和 [阅读页依赖](#阅读对话) |
 
-Harqin 0.2.0 已在 Linux、Emacs 31.1、Herdrel 0.2.0 和 Ghostel 0.68.0 上验证。Emacs 包还依赖 Avy 0.5.0 及 Transient 0.7.0 或更高版本。
+当前推荐组合为 Linux、Emacs 31.1、Herdrel 0.2.1 和 Ghostel 0.68.0。仍兼容 Herdrel 0.2.0。上游变化和验证结果见 [#36](https://github.com/lemyx/harqin/issues/36)。Emacs 包还依赖 Avy 0.5.0 及 Transient 0.7.0 或更高版本。
 
 ### 安装
 
@@ -53,7 +53,7 @@ Harqin 0.2.0 已在 Linux、Emacs 31.1、Herdrel 0.2.0 和 Ghostel 0.68.0 上验
 
 (unless (package-installed-p 'herdrel)
   (package-vc-install '(herdrel :url "https://github.com/ChyuWei/herdrel.git")
-                      "3200202252a50f8396f13af05eef9c55dfd6bf14"))
+                      "v0.2.1"))
 
 (unless (package-installed-p 'harqin)
   (package-vc-install "https://github.com/lemyx/harqin.git"))

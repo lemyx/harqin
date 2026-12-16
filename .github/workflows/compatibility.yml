@@ -10,13 +10,16 @@ permissions:
 
 jobs:
   test:
-    name: Emacs 31.1 / Ghostel 0.68.0 / Herdrel ${{ matrix.herdrel }}
+    name: Emacs 31.1 / Ghostel ${{ matrix.ghostel }} / Herdrel ${{ matrix.herdrel }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        herdrel: [pinned, upstream]
+        include:
+          - {ghostel: '0.68.0', herdrel: pinned}
+          - {ghostel: '0.68.0', herdrel: legacy}
+          - {ghostel: upstream, herdrel: upstream}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

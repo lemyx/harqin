@@ -3,10 +3,16 @@
 # Run from the checkout root on Linux x86-64. Keep dependencies out of ELPA.
 set -euo pipefail
 
+source .github/scripts/terminal-pins.sh
+ghostel_ref=$ghostel_pin
 case ${1:-pinned} in
-  pinned) herdrel_ref=3200202252a50f8396f13af05eef9c55dfd6bf14 ;;
-  upstream) herdrel_ref=HEAD ;;
-  *) echo "Usage: $0 [pinned|upstream]" >&2; exit 2 ;;
+  pinned) herdrel_ref=$herdrel_pin ;;
+  legacy) herdrel_ref=3200202252a50f8396f13af05eef9c55dfd6bf14 ;;
+  upstream)
+    ghostel_ref=${GHOSTEL_HEAD:-HEAD}
+    herdrel_ref=${HERDREL_HEAD:-HEAD}
+    ;;
+  *) echo "Usage: $0 [pinned|legacy|upstream]" >&2; exit 2 ;;
 esac
 
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/harqin-ci.XXXXXXXX")
@@ -23,7 +29,7 @@ checkout() {
 }
 
 checkout herdrel ChyuWei/herdrel "$herdrel_ref"
-checkout ghostel dakra/ghostel 5e84f96b8c157d407b4dde0e0d53cefd50af9675
+checkout ghostel dakra/ghostel "$ghostel_ref"
 checkout compat emacs-compat/compat 90880f81419577e1d3f68424d2a3adf31e6d663e
 checkout avy abo-abo/avy 933d1f36cca0f71e4acb5fac707e9ae26c536264
 checkout meow meow-edit/meow aa8aec19e70369b547176e625f5b95c4a8565e8e
@@ -46,5 +52,8 @@ export EMACSLOADPATH="$work/herdrel:$work/ghostel/lisp:$work/compat:$work/avy:$w
   (require 'meow)
   (setq ghostel-module-auto-install nil)
   (herdrel-vt-ensure-ghostel)
+  (message \"Ghostel module %s, minimum %s\" (ghostel--module-version) ghostel--minimum-module-version)
+  (when (version< (ghostel--module-version) ghostel--minimum-module-version)
+    (error \"Ghostel requires a newer native module\"))
   (message \"Verified Herdrel and Ghostel on Emacs %s\" emacs-version))"
 make test
