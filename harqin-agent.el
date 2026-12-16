@@ -205,6 +205,15 @@ settings.  Fork commands must never identify their parent as live."
           (fork (harqin--launch agent cwd (plist-get row :sid) nil t))
           (t (harqin--launch agent cwd nil (plist-get row :uid))))))
 
+(defun harqin--context-composer ()
+  "Return a draft-capable composer when requested, or fail before launch."
+  (when harqin-review-context
+    (let* ((fn (and (fboundp 'herdrel-compose) (symbol-function 'herdrel-compose)))
+           (limit (and fn (cdr (func-arity fn)))))
+      (unless (or (eq limit 'many) (and (integerp limit) (>= limit 2)))
+        (user-error "Reviewing context requires Herdrel 0.2.1 or later"))
+      fn)))
+
 (defun harqin--launch (agent dir &optional sid transfer-uid fork)
   "Resume SID, explicitly FORK a native session, or transfer TRANSFER-UID."
   (require 'herdrel)
@@ -231,11 +240,13 @@ settings.  Fork commands must never identify their parent as live."
                            (format "Preparing history for %s…" (cadr spec))
                          (harqin--call "migrate" transfer-uid agent cwd program))))
                (args (plist-get plan :args))
-               (task (plist-get plan :task)))
+               (task (plist-get plan :task))
+               (compose (and task (harqin--context-composer))))
           (when (and transfer-uid (not (xor args task)))
             (user-error "Expected one history transfer method"))
           (when-let* ((reason (plist-get plan :fallback)))
-            (message "History import unavailable (%s) · Sending context instead" reason))
+            (message "History import unavailable (%s) · %s context instead"
+                     reason (if compose "Review" "Sending")))
           ;; Record only known *new* IDs.  A native fork command contains
           ;; its parent's ID and a Claude import contains a staging path.
           (when-let* ((project)
@@ -252,7 +263,8 @@ settings.  Fork commands must never identify their parent as live."
                            project :argv (harqin--launch-argv spec program (or args (cdr argv)))
                            :cwd cwd
                            :group (when root (herdrel-project-name root)))))
-            (when task (harqin--send-context terminal task))
+            (cond (compose (funcall compose (car terminal) task))
+                  (task (harqin--send-context terminal task)))
             (when (and args (equal agent "codex"))
               (message "Codex · History imported as context. Read it with M-x harqin-view-terminal"))
             terminal))))))
@@ -353,7 +365,9 @@ settings.  Fork commands must never identify their parent as live."
     :if (lambda () (equal 1 (plist-get (transient-scope) :native))))
    ("f" "Fork history into a new native session" harqin--busy-action
     :if (lambda () (equal 1 (plist-get (transient-scope) :native))))
-   ("i" "Send context to a new CLI session (uses tokens)" harqin--busy-action
+   ("i" harqin--busy-action
+    :description (lambda () (if harqin-review-context "Review context for a new CLI session"
+                              "Send context to a new CLI session (uses tokens)"))
     :if (lambda () (member (harqin--target (transient-scope)) '("kiro" "agy"))))
    ("v" "Read local history" harqin--busy-action)
    ("q" "Cancel" transient-quit-one)]
@@ -402,6 +416,7 @@ settings.  Fork commands must never identify their parent as live."
   (cond ((and row (equal agent (harqin--target row)) (harqin--writer row)) "In use")
         ((and row (harqin--native-p row agent)) "Resume")
         ((member agent '("codex" "claude")) "Import history")
+        (harqin-review-context "Review context")
         (t "Auto context")))
 
 (transient-define-suffix harqin--continue-agent ()

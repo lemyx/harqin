@@ -649,6 +649,29 @@
       (setq plan '(:args ("resume" "id") :task "duplicate"))
       (should-error (harqin--launch "codex" "/tmp/" nil "codex:demo") :type 'user-error))))
 
+(ert-deftest harqin-test-review-context ()
+  "An explicit review must never fall back to automatic delivery."
+  (let ((harqin-review-context t) created draft)
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'executable-find) #'identity)
+              ((symbol-function 'herdrel-project-root) #'ignore)
+              ((symbol-function 'harqin--call) (lambda (&rest _) '(:task "对话")))
+              ((symbol-function 'harqin--create-terminal)
+               (lambda (&rest _) (cl-incf created) (cons "t1" (current-buffer))))
+              ((symbol-function 'harqin--send-context)
+               (lambda (&rest _) (ert-fail "Sent without confirmation")))
+              ((symbol-function 'herdrel-compose)
+               (lambda (&optional _address) (ert-fail "Legacy Compose called"))))
+      (setq created 0)
+      (should (equal (harqin--continue-method harqin-test-row "kiro") "Review context"))
+      (should-error (harqin--launch "kiro" "/tmp/" nil "codex:demo") :type 'user-error)
+      (should (zerop created))
+      (cl-letf (((symbol-function 'herdrel-compose)
+                 (lambda (&optional address text) (setq draft (list address text)))))
+        (should (equal (car (harqin--launch "kiro" "/tmp/" nil "codex:demo")) "t1"))
+        (should (equal draft '("t1" "对话")))
+        (should (= created 1))))))
+
 (ert-deftest harqin-test-context-send-startup-refusal ()
   "Retry only a proven no-op, on the same untouched terminal, at most once."
   (with-temp-buffer

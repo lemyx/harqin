@@ -125,6 +125,8 @@ Harqin 识别 Codex 原生 Fork，并从此版本起记录通过 Harqin 创建�
 
 切换到 Codex 或 Claude Code 时，Harqin 优先尝试结构化导入。导入的历史可能只出现在模型上下文中。其他目标或导入不可用时可能自动注入上下文。带星号的 Antigravity Desktop 会话默认转交给 Antigravity CLI。
 
+使用 Herdrel 0.2.1 时，可设置 `(setq harqin-review-context t)`，在转交文本上下文时先打开草稿。确认目标和内容后按 `C-c C-c` 发送，或按 `C-c C-k` 放弃草稿。放弃后新终端仍保留。已有草稿不会被覆盖。旧版缺少草稿接口时会在创建终端前提示升级。这个选项默认关闭，不影响原生恢复或结构化导入。
+
 > **自动注入会把历史内容发送给目标 Agent，可能产生费用或触发工具调用。** 只想重读原文时请按 `v` 查看。
 
 在本机 Herdrel 终端中，Harqin 会让 Ghostel 合并 Antigravity CLI 分段发来的提示行更新，减少输入时先清空再重画造成的闪烁。按键和终端协议回复仍然即时发送。其他 Agent 沿用原来的重绘设置。

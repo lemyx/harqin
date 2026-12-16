@@ -38,6 +38,12 @@
   "Initial tab when opening Harqin."
   :type '(choice (const history) (const active)))
 
+(defcustom harqin-review-context nil
+  "Review text transfers in Herdrel Compose before sending.
+Requires Herdrel 0.2.1 with explicit draft support.  Native resumes
+and structured history imports are unaffected."
+  :type 'boolean)
+
 (defcustom harqin-enable-meow nil
   "Integrate Meow with attached terminals while Harqin is enabled.
 Enable Meow globally in your configuration.  Toggle Harqin to apply changes."
