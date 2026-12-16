@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Simulated GitHub, agent and service restarts. Never read real credentials."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import io
 import json
 import os
@@ -9,8 +9,10 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import harqin_listener as listener
@@ -27,6 +29,14 @@ SHA = "a" * 40
 def request(cid, body, date=NOW):
     return dict(id=cid, body=body, created_at=date, updated_at=date, user=OWNER,
                 issue_url=commands.API + "/issues/42")
+
+
+@contextmanager
+def retry_sleep():
+    """Mock only the worker clock.  Git subprocess polling also uses time.sleep."""
+    clock = SimpleNamespace(monotonic=worker.time.monotonic, sleep=Mock())
+    with patch.object(worker, "time", clock):
+        yield clock.sleep
 
 
 class Listener(unittest.TestCase):
@@ -487,7 +497,7 @@ class Listener(unittest.TestCase):
         self.add(request(1, "/review\n原始说明"))
         err = worker.CodexError(worker.codex.Failure("network"), 1)
         with patch.object(worker, "invoke", side_effect=[err, dict(done=True, summary="成功")]) as invoke, \
-                patch.object(worker.time, "sleep") as sleep:
+                retry_sleep() as sleep:
             self.poll()
             self.poll()
         sleep.assert_called_once_with(15)
@@ -500,7 +510,7 @@ class Listener(unittest.TestCase):
     def test_retry_limits_and_cancellation(self):
         err = worker.CodexError(worker.codex.Failure("server"), 1)
         with patch.object(worker, "invoke", side_effect=err) as invoke, \
-                patch.object(worker.time, "sleep") as sleep:
+                retry_sleep() as sleep:
             with self.assertRaisesRegex(worker.Blocked, "重试 3 次"):
                 worker.request_model(self.root, 42, "/ask", "", lambda: None, False)
             self.assertEqual(invoke.call_count, 4)
@@ -532,7 +542,7 @@ class Listener(unittest.TestCase):
         failure = worker.CodexError(worker.codex.Failure("routing"), 1)
         with patch.object(worker, "invoke", side_effect=[failure, dict(done=True, summary="完成")]) as invoke, \
                 patch.object(worker, "test_and_record", return_value="通过") as tests, \
-                patch.object(worker.time, "sleep"):
+                retry_sleep():
             self.poll()
             self.poll()
         self.assertEqual(invoke.call_count, 2)
@@ -560,8 +570,13 @@ class Listener(unittest.TestCase):
         def change(_):
             (repo / "tracked").write_text("changed while waiting")
         with patch.object(worker, "invoke", side_effect=error) as invoke, \
-                patch.object(worker.time, "sleep", side_effect=change), self.assertRaises(worker.Blocked):
+                retry_sleep() as sleep, self.assertRaisesRegex(worker.Blocked, "保留现场"):
+            sleep.side_effect = change
+            # A subprocess wait must never perform the simulated edit.
+            time.sleep(0)
+            sleep.assert_not_called()
             worker.request_model(repo, 42, "/fix", "", lambda: None, True)
+        sleep.assert_called_once_with(15)
         invoke.assert_called_once()
 
     def test_codex_nonzero_exit_redacts_both_streams(self):
