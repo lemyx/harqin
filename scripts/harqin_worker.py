@@ -8,9 +8,11 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
+import harqin_codex as codex
 import harqin_commands as commands
 import harqin_github as github
 
@@ -157,7 +159,7 @@ def agent_command(path, output, writable):
     with auth.open("rb") as source, (Path(env["CODEX_HOME"]) / "auth.json").open("xb") as login:
         os.fchmod(login.fileno(), 0o600)
         shutil.copyfileobj(source, login)
-    argv = [binary, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+    argv = [binary, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
             "--skip-git-repo-check", *flags, "-c", 'approval_policy="never"',
             "-c", 'web_search="disabled"', "--disable", "apps", "--disable", "hooks",
             "--disable", "plugins", "--disable", "multi_agent",
@@ -165,30 +167,114 @@ def agent_command(path, output, writable):
     return argv, env
 
 
-def run(argv, guard, prompt="", *, cwd=None, env=None):
-    """Check cancellation even when the child is silent. Never publish child logs."""
-    with tempfile.TemporaryFile() as source:
+class CodexError(Exception):
+    def __init__(self, failure, status):
+        self.failure = failure
+        self.status = status
+        super().__init__(failure.category)
+
+
+def run(argv, guard, prompt="", *, cwd=None, env=None, deadline=None):
+    """Use anonymous files so a verbose subprocess cannot block cancellation."""
+    agent = deadline is not None
+    if not agent:
+        deadline = time.monotonic() + 1800
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as events, \
+            tempfile.TemporaryFile() as errors:
         source.write(prompt.encode())
         source.seek(0)
-        with subprocess.Popen(argv, stdin=source, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, start_new_session=True, cwd=cwd, env=env) as proc:
+        with subprocess.Popen(argv, stdin=source, stdout=events if agent else subprocess.DEVNULL,
+                              stderr=errors if agent else subprocess.DEVNULL,
+                              start_new_session=True, cwd=cwd, env=env) as proc:
             try:
-                deadline = time.monotonic() + 1800
                 while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        if agent:
+                            raise CodexError(codex.Failure("timeout"), None)
+                        raise Blocked("本机任务等待超时，已停止并保留改动。")
                     try:
-                        return proc.wait(timeout=20)
+                        status = proc.wait(timeout=min(20, remaining))
+                        if agent and status:
+                            reason = codex.failure(events, errors) if status > 0 else codex.Failure("unknown")
+                            raise CodexError(reason, status)
+                        return status
                     except subprocess.TimeoutExpired:
-                        guard()
-                        if time.monotonic() >= deadline:
-                            raise Blocked("本机任务等待超时，已停止并保留改动。")
+                        if time.monotonic() < deadline:
+                            guard()
             finally:
                 if proc.poll() is None:
                     os.killpg(proc.pid, signal.SIGKILL)
 
 
-def model(path, issue, comments, task, guard, writable=False, extra=""):
+def invoke(path, prompt, guard, writable, deadline):
+    """One isolated attempt with a fresh profile and a fresh output file."""
     schema = {"type": "object", "additionalProperties": False, "required": ["done", "summary"],
               "properties": {"done": {"type": "boolean"}, "summary": {"type": "string"}}}
+    with agent_temp() as tmp:
+        output = Path(tmp)
+        (output / "schema.json").write_text(json.dumps(schema))
+        argv, env = agent_command(path, output, writable)
+        if time.monotonic() >= deadline:
+            raise CodexError(codex.Failure("timeout"), None)
+        run(argv, guard, prompt, cwd=path, env=env, deadline=deadline)
+        message = output / "message.json"
+        try:
+            if message.is_symlink() or not message.is_file() or message.stat().st_size > 16384:
+                raise ValueError
+            result = json.loads(message.read_text())
+            if (not isinstance(result, dict) or not isinstance(result.get("summary"), str)
+                    or not isinstance(result.get("done"), bool)):
+                raise ValueError
+        except (OSError, ValueError, RecursionError):
+            raise CodexError(codex.Failure("format"), 0) from None
+        return result
+
+
+def wait_for_retry(seconds, guard):
+    while seconds:
+        step = min(seconds, 15)
+        time.sleep(step)
+        seconds -= step
+        guard()
+
+
+def request_model(path, issue, action, prompt, guard, writable):
+    """Retry the request only, never test, commit or publish a second time."""
+    start = time.monotonic()
+    deadline = start + 1800
+    before = edit_snapshot(path) if writable else None
+    for attempt in range(len(codex.BACKOFF) + 1):
+        try:
+            result = invoke(path, prompt, guard, writable, deadline)
+            if attempt:
+                print(f"#{issue} {action} codex=recovered retries={attempt}", file=sys.stderr)
+            return result
+        except CodexError as exc:
+            reason = exc.failure
+            print(f"#{issue} {action} codex={reason.category} exit={exc.status} "
+                  f"attempt={attempt+1} elapsed={int(time.monotonic()-start)}s", file=sys.stderr)
+        if reason.category not in codex.TRANSIENT or attempt == len(codex.BACKOFF):
+            break
+        delay = max(codex.BACKOFF[attempt], reason.delay)
+        if delay > 300 or time.monotonic() + delay >= deadline:
+            break
+        guard()
+        if writable:
+            check_unchanged(path, before)
+        wait_for_retry(delay, guard)
+        if writable:
+            check_unchanged(path, before)
+    raise Blocked(f"Codex {reason.message}本次自动重试 {attempt} 次。")
+
+
+def check_unchanged(path, before):
+    if (edit_snapshot(path) != before or
+            git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")):
+        raise Blocked("工作目录或版本有变化，或存在忽略文件。已保留现场，未自动重试，请人工核对。")
+
+
+def model(path, issue, comments, task, guard, writable=False, extra=""):
     context = {"title": issue["title"], "body": (issue["body"] or "")[:8000],
                "discussion": [{"author": "bot" if c["user"]["type"] == "Bot" else "owner",
                                "body": (c["body"] or "")[:2000]} for c in comments[-10:]],
@@ -203,16 +289,7 @@ def model(path, issue, comments, task, guard, writable=False, extra=""):
               "无需联网、调用其他 Agent、操作 Git 或发布。外层负责测试、提交和回报。"
               "有关键歧义时停止，done=false。用中文 summary 写给公开 Issue，简述结果、问题和下一步。"
               "不含个人路径、真实会话、日志或密钥。\n" + json.dumps(context, ensure_ascii=False))
-    with agent_temp() as tmp:
-        output = Path(tmp)
-        (output / "schema.json").write_text(json.dumps(schema))
-        argv, env = agent_command(path, output, writable)
-        if run(argv, guard, prompt, cwd=path, env=env):
-            raise Blocked("Codex 执行失败，请检查本机 CLI、登录和沙箱。")
-        message = output / "message.json"
-        if message.is_symlink() or message.stat().st_size > 16384:
-            raise Blocked("回复格式异常，未发布模型输出。")
-        result = json.loads(message.read_text())
+    result = request_model(path, issue["number"], task["action"].split()[0], prompt, guard, writable)
     summary = result["summary"].strip()
     if (not summary or re.search(r"PRIVATE KEY|/home/|/Users/|gh[opsur]_|sk-|auth\.json|"
                                  r"github_pat_|Bearer |[A-Za-z0-9_-]{64,}", summary, re.I)):

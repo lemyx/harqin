@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Simulated GitHub, agent and service restarts. Never read real credentials."""
 from contextlib import nullcontext
+import io
 import json
 import os
 import subprocess
@@ -168,7 +169,7 @@ class Listener(unittest.TestCase):
         (work / ".git").write_text("gitdir: placeholder")
         homes = []
 
-        def execute(argv, guard, prompt, *, cwd, env):
+        def execute(argv, guard, prompt, *, cwd, env, deadline):
             self.assertEqual(cwd, work)
             self.assertEqual(argv[:2], ["/opt/example/codex", "exec"])
             self.assertNotIn("bwrap", argv)
@@ -184,7 +185,8 @@ class Listener(unittest.TestCase):
             Path(argv[argv.index("-o") + 1]).write_text('{"summary":"done","done":true}')
             return 0
 
-        with self.fake_codex() as probe, patch.dict(os.environ, GH_TOKEN="dummy"), patch.object(
+        with self.fake_codex() as probe, patch.object(worker, "edit_snapshot"), \
+                patch.dict(os.environ, GH_TOKEN="dummy"), patch.object(
                 worker, "run", execute):
             result = worker.model(work, self.item, [], {"action": "/implement", "instruction": "test"},
                                   lambda: None, writable=True)
@@ -200,7 +202,7 @@ class Listener(unittest.TestCase):
     def test_ask_multiline_is_read_only_and_never_dispatches_embedded_commands(self):
         self.add(request(1, "旧问题"))
         self.add(request(2, "/ask\r\n命令如何工作？\r\n/pr"))
-        def fake(argv, guard, prompt, *, cwd, env):
+        def fake(argv, guard, prompt, *, cwd, env, deadline):
             self.assertIn('"."="read"', " ".join(argv))
             self.assertIn("命令如何工作？", prompt)
             self.assertIn('"question"', prompt)
@@ -218,7 +220,7 @@ class Listener(unittest.TestCase):
         notes = "确认范围\r\n- " + "说明" * 1200 + "\r\n/pr\r\n/implement\r\n末尾"
         prompts = []
 
-        def fake(argv, guard, prompt, *, cwd, env):
+        def fake(argv, guard, prompt, *, cwd, env, deadline):
             self.assertIn('"."="read"', " ".join(argv))
             self.assertNotIn("确认范围", str(argv))
             prompts.append(json.loads(prompt.split("\n", 1)[1]))
@@ -377,7 +379,7 @@ class Listener(unittest.TestCase):
         self.assertEqual(commands.dispatch(42, [], commands.state_path())["result"], "failed")
 
     def test_codex_only_receives_input_on_stdin(self):
-        def fake(argv, guard, prompt, *, cwd, env):
+        def fake(argv, guard, prompt, *, cwd, env, deadline):
             self.assertNotIn("example-argument", str(argv))
             self.assertIn("example-argument", prompt)
             self.assertIn('"."="read"', " ".join(argv))
@@ -427,6 +429,88 @@ class Listener(unittest.TestCase):
         root.start()
         self.addCleanup(root.stop)
         return repo, remote, git
+
+    def test_reconnect_preserves_notes_and_posts_once(self):
+        self.add(request(1, "/review\n原始说明"))
+        err = worker.CodexError(worker.codex.Failure("network"), 1)
+        with patch.object(worker, "invoke", side_effect=[err, dict(done=True, summary="成功")]) as invoke, \
+                patch.object(worker.time, "sleep") as sleep:
+            self.poll()
+            self.poll()
+        sleep.assert_called_once_with(15)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("成功", self.sent[-1])
+        self.assertEqual(invoke.call_count, 2)
+        self.assertEqual(invoke.call_args_list[0].args, invoke.call_args_list[1].args)
+        self.assertIn("原始说明", invoke.call_args.args[1])
+
+    def test_retry_limits_and_cancellation(self):
+        err = worker.CodexError(worker.codex.Failure("server"), 1)
+        with patch.object(worker, "invoke", side_effect=err) as invoke, \
+                patch.object(worker.time, "sleep") as sleep:
+            with self.assertRaisesRegex(worker.Blocked, "重试 3 次"):
+                worker.request_model(self.root, 42, "/ask", "", lambda: None, False)
+            self.assertEqual(invoke.call_count, 4)
+            self.assertEqual(sum(c.args[0] for c in sleep.call_args_list), 180)
+            invoke.reset_mock()
+            self.add(request(1, "/plan"))
+            sleep.side_effect = lambda _: self.add(request(10, "/stop"))
+            self.poll()
+            invoke.assert_called_once()
+            self.assertIn("已停止", self.sent[-1])
+
+    def test_retry_after_and_permanent_errors(self):
+        for reason in ("auth", "forbidden", "quota", "sandbox", "unknown", "format", "timeout", "rate"):
+            error = worker.CodexError(worker.codex.Failure(reason, 600 if reason == "rate" else 0), 1)
+            with patch.object(worker, "invoke", side_effect=error) as invoke, \
+                    patch.object(worker, "wait_for_retry") as wait, self.assertRaises(worker.Blocked):
+                worker.request_model(self.root, 42, "/ask", "", lambda: None, False)
+            invoke.assert_called_once()
+            wait.assert_not_called()
+        error = worker.CodexError(worker.codex.Failure("rate", 60), 1)
+        with patch.object(worker, "invoke", side_effect=[error, {}]), \
+                patch.object(worker, "wait_for_retry") as wait:
+            worker.request_model(self.root, 42, "/ask", "", lambda: None, False)
+            self.assertEqual(wait.call_args.args[0], 60)
+
+    def test_retry_never_replays_edits_or_publication(self):
+        self.local_repo()
+        self.add(request(7, "/implement"))
+        def attempt(path, *args):
+            (path / "tracked").write_text("preserve")
+            raise worker.CodexError(worker.codex.Failure("network"), 1)
+        with patch.object(worker, "invoke", side_effect=attempt) as invoke, \
+                patch.object(worker, "test_and_record") as tests, patch.object(worker, "publish") as publish:
+            self.poll()
+            invoke.assert_called_once()
+            tests.assert_not_called()
+            publish.assert_not_called()
+        self.assertIn("保留现场", self.sent[-1])
+        self.assertEqual((worker.workspace(42) / "tracked").read_text(), "preserve")
+
+    def test_edit_retry_checks_again_after_wait(self):
+        repo, _, _ = self.local_repo()
+        error = worker.CodexError(worker.codex.Failure("network"), 1)
+        def change(_):
+            (repo / "tracked").write_text("changed while waiting")
+        with patch.object(worker, "invoke", side_effect=error) as invoke, \
+                patch.object(worker.time, "sleep", side_effect=change), self.assertRaises(worker.Blocked):
+            worker.request_model(repo, 42, "/fix", "", lambda: None, True)
+        invoke.assert_called_once()
+
+    def test_codex_nonzero_exit_redacts_both_streams(self):
+        self.add(request(7, "/review"))
+        program = """import sys
+print('{"type":"turn.failed","error":{"message":"HTTP 403 private-value"}}')
+print("private-stderr", file=sys.stderr)
+sys.exit(1)
+"""
+        with patch.object(worker, "agent_command", return_value=([sys.executable, "-c", program], {})), \
+                patch("sys.stderr", new_callable=io.StringIO) as log:
+            self.poll()
+        self.assertIn("403", self.sent[-1])
+        self.assertIn("codex=forbidden exit=1", log.getvalue())
+        self.assertNotIn("private-", log.getvalue() + str(self.sent))
 
     def test_failed_test_retry_resumes_only_the_saved_edit(self):
         self.local_repo()
