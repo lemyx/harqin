@@ -43,6 +43,12 @@
 Enable Meow globally in your configuration.  Toggle Harqin to apply changes."
   :type 'boolean)
 
+(defcustom harqin-enable-rime-minibuffer t
+  "Show Emacs-Rime candidates in the minibuffer throughout Emacs.
+While Harqin is enabled, change the global candidate display when
+Rime loads.  Restore the previous value unless the user changed it."
+  :type 'boolean)
+
 (defcustom harqin-disable-system-input-method t
   "Disable GTK input contexts throughout Linux PGTK Emacs while Harqin runs.
 This affects ordinary editing buffers too.  Emacs input methods such as
