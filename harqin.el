@@ -99,31 +99,6 @@
   (when (and (eq operation 'set) (null where))
     (harqin--im-configure value)))
 
-(defvar harqin--rime-saved nil
-  "Previous candidate display in a singleton list, or nil if unmanaged.")
-
-(defun harqin--rime-configure (enabled)
-  "Apply ENABLED to the global candidate display without loading Rime."
-  (if enabled
-      (when (and (not harqin--rime-saved) (featurep 'rime)
-                 (default-boundp 'rime-show-candidate))
-        (setq harqin--rime-saved (list (default-value 'rime-show-candidate)))
-        (set-default 'rime-show-candidate 'minibuffer))
-    (when harqin--rime-saved
-      (when (and (default-boundp 'rime-show-candidate)
-                 (eq (default-value 'rime-show-candidate) 'minibuffer))
-        (set-default 'rime-show-candidate (car harqin--rime-saved)))
-      (setq harqin--rime-saved nil))))
-
-(defun harqin--rime-option-changed (_symbol value operation where)
-  "Apply global changes to the Rime option immediately."
-  (when (and (eq operation 'set) (null where))
-    (harqin--rime-configure value)))
-
-(with-eval-after-load 'rime
-  (when (bound-and-true-p harqin-global-mode)
-    (harqin--rime-configure harqin-enable-rime-minibuffer)))
-
 (defvar harqin--menu-keys nil
   "Native Herdrel menu keys displaced by Harqin.")
 
@@ -201,8 +176,6 @@ screen repaint is deferred, never protocol replies or terminal input."
 
 (defun harqin--enable ()
   "Install the configured integrations."
-  (harqin--rime-configure harqin-enable-rime-minibuffer)
-  (add-variable-watcher 'harqin-enable-rime-minibuffer #'harqin--rime-option-changed)
   (harqin--im-configure harqin-disable-system-input-method)
   (add-variable-watcher 'harqin-disable-system-input-method #'harqin--im-option-changed)
   (harqin--menu-enable)
@@ -219,8 +192,6 @@ screen repaint is deferred, never protocol replies or terminal input."
 
 (defun harqin--disable ()
   "Detach integrations without closing any terminal or stopping Core."
-  (remove-variable-watcher 'harqin-enable-rime-minibuffer #'harqin--rime-option-changed)
-  (harqin--rime-configure nil)
   (remove-variable-watcher 'harqin-disable-system-input-method #'harqin--im-option-changed)
   (harqin--im-stop)
   (harqin--active-timer nil)
