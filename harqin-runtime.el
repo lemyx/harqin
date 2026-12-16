@@ -32,13 +32,28 @@ The previous snapshot survives unexpected loss until reconnection."
       (when (and retrying (not (herdrel-connected-p)))
         (herdrel--schedule-reconnect)))))
 
+(defun harqin--runtime-terminals (live)
+  "Read cached records in snapshot order, optionally restricting to LIVE ones."
+  (if (fboundp 'herdrel-terminals)
+      (herdrel-terminals :live live)
+    (when herdrel--state (herdrel-state-terminals-list herdrel--state live))))
+
+(defun harqin--runtime-rename (address name)
+  "Write NAME to ADDRESS using the field API when available."
+  (if (fboundp 'herdrel-terminal-set-field)
+      (herdrel-terminal-set-field address 'name name)
+    (herdrel-rename-terminal address name)))
+
 (defun harqin--runtime-terminal (address)
   "Look up ADDRESS in the last Core snapshot, without connecting."
-  (when herdrel--state (herdrel-state-terminal herdrel--state address)))
+  (when address
+    (if (fboundp 'herdrel-terminals)
+        (car (herdrel-terminals :address address))
+      (when herdrel--state (herdrel-state-terminal herdrel--state address)))))
 
 (defun harqin--runtime-current (address)
   "Return the current record for ADDRESS only with an active subscription."
-  (and (herdrel-connected-p) (herdrel-state-terminal herdrel--state address)))
+  (and (herdrel-connected-p) (harqin--runtime-terminal address)))
 
 (defun harqin--runtime-screen-key (rec)
   "Identify REC within one connection, rejecting stale terminal addresses."
@@ -68,7 +83,7 @@ Never attach, scroll through application history, or retry a failed read."
   (seq-find (lambda (rec)
               (and (not (herdrel-address-machine (plist-get rec :address)))
                    (funcall predicate rec)))
-            (herdrel-state-terminals-list herdrel--state t)))
+            (harqin--runtime-terminals t)))
 
 (defun harqin--runtime-open (address &optional same-window)
   "Attach to ADDRESS, optionally in the SAME-WINDOW."
@@ -82,8 +97,7 @@ Never attach, scroll through application history, or retry a failed read."
     (seq-filter (lambda (rec)
                   (herdrel-agents--agent-p rec herdrel-agents--show-all
                                            herdrel-agents--show-finished))
-                (herdrel-state-terminals-list herdrel--state
-                                              (not herdrel-agents--show-finished)))))
+                (harqin--runtime-terminals (not herdrel-agents--show-finished)))))
 
 (defun harqin--runtime-groups (records now)
   "Group RECORDS at NOW using Herdrel's priority and helper relationships."
@@ -148,7 +162,7 @@ Never attach, scroll through application history, or retry a failed read."
 
 (defun harqin--live-records ()
   (when (and (featurep 'herdrel-ui) (herdrel-connected-p))
-    (seq-filter #'harqin--live-agent (herdrel-state-terminals-list herdrel--state t))))
+    (seq-filter #'harqin--live-agent (harqin--runtime-terminals t))))
 
 (defun harqin--local-terminal-p ()
   "Return non-nil for the attached local Herdrel terminal in this buffer."
@@ -208,7 +222,7 @@ publishes its session ID.  A labeling failure must never rerun the CLI."
                           (and (eq herdrel-vt--conn connection)
                                (equal herdrel-vt--address address)
                                (not herdrel-vt--last-user-input-time)))
-                        (let ((now (herdrel-state-terminal herdrel--state address)))
+                        (let ((now (harqin--runtime-terminal address)))
                           (and (equal (plist-get now :state) "live")
                                (equal (plist-get now :identity) identity)
                                (equal (plist-get now :pid) pid))))

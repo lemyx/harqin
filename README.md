@@ -37,7 +37,7 @@ Harqin 是 [Herdrel](https://github.com/ChyuWei/herdrel) 的 Emacs 扩展。底�
 | 使用实时终端 | 支持动态模块的 Emacs、Herdr Core 的 `hc` 命令、匹配的 Ghostel 原生模块和要使用的 Agent CLI |
 | 渲染 Markdown | Emacs 31.1 或更高版本、Tree-sitter 和 [阅读页依赖](#阅读对话) |
 
-Harqin 0.2.0 已在 Linux、Emacs 31.1、Herdrel 0.2.0 和 Ghostel 0.68.0 上验证。Emacs 包还依赖 Avy 0.5.0 及 Transient 0.7.0 或更高版本。
+当前推荐组合为 Linux、Emacs 31.1、Herdrel 0.2.1 和 Ghostel 0.68.0。仍兼容 Herdrel 0.2.0。上游变化和验证结果见 [#36](https://github.com/lemyx/harqin/issues/36)。Emacs 包还依赖 Avy 0.5.0 及 Transient 0.7.0 或更高版本。
 
 ### 安装
 
@@ -53,7 +53,7 @@ Harqin 0.2.0 已在 Linux、Emacs 31.1、Herdrel 0.2.0 和 Ghostel 0.68.0 上验
 
 (unless (package-installed-p 'herdrel)
   (package-vc-install '(herdrel :url "https://github.com/ChyuWei/herdrel.git")
-                      "3200202252a50f8396f13af05eef9c55dfd6bf14"))
+                      "v0.2.1"))
 
 (unless (package-installed-p 'harqin)
   (package-vc-install "https://github.com/lemyx/harqin.git"))
@@ -124,6 +124,8 @@ History、项目视图和搜索结果中，已知来源的 Fork 以 `↳` 标记
 Harqin 识别 Codex 原生 Fork，并从此版本起记录通过 Harqin 创建且返回新 ID 的 Antigravity CLI 和 Kiro 分支。Claude、Antigravity Desktop 及其他来源不明的会话按各自的修改时间排列。按 `i` 查看父会话标题和 ID，按 `^` 定位父会话。定位只解除挡住目标的筛选，不启动 Agent。
 
 切换到 Codex 或 Claude Code 时，Harqin 优先尝试结构化导入。导入的历史可能只出现在模型上下文中。其他目标或导入不可用时可能自动注入上下文。带星号的 Antigravity Desktop 会话默认转交给 Antigravity CLI。
+
+使用 Herdrel 0.2.1 时，可设置 `(setq harqin-review-context t)`，在转交文本上下文时先打开草稿。确认目标和内容后按 `C-c C-c` 发送，或按 `C-c C-k` 放弃草稿。放弃后新终端仍保留。已有草稿不会被覆盖。旧版缺少草稿接口时会在创建终端前提示升级。这个选项默认关闭，不影响原生恢复或结构化导入。
 
 > **自动注入会把历史内容发送给目标 Agent，可能产生费用或触发工具调用。** 只想重读原文时请按 `v` 查看。
 

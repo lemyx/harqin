@@ -1,0 +1,66 @@
+name: Harqin upstream watch
+
+on:
+  schedule:
+    - cron: '17 1 * * 1'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/upstream-watch.yml'
+      - '.github/scripts/*.sh'
+
+permissions:
+  contents: read
+
+concurrency: harqin-upstream-watch
+
+jobs:
+  check:
+    if: github.repository == 'lemyx/harqin' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      ghostel: ${{ steps.heads.outputs.ghostel }}
+      herdrel: ${{ steps.heads.outputs.herdrel }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Record default branch commits before running upstream code
+        id: heads
+        shell: bash
+        run: |
+          for repo in dakra/ghostel ChyuWei/herdrel; do
+            sha=$(git ls-remote --exit-code "https://github.com/$repo.git" HEAD | cut -f1)
+            [[ $sha =~ ^[0-9a-f]{40}$ ]]
+            echo "${repo#*/}=$sha" >> "$GITHUB_OUTPUT"
+          done
+      - uses: purcell/setup-emacs@34c6ded44899fd1bf74d2889558befd1750e61a7
+        with:
+          version: '31.1'
+      - name: Test the exact snapshot
+        env:
+          GHOSTEL_HEAD: ${{ steps.heads.outputs.ghostel }}
+          HERDREL_HEAD: ${{ steps.heads.outputs.herdrel }}
+        run: bash .github/scripts/compatibility.sh upstream
+
+  report:
+    needs: check
+    if: ${{ !cancelled() && needs.check.result != 'skipped' && github.repository == 'lemyx/harqin' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Refresh the single status comment on issue 36
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHOSTEL_HEAD: ${{ needs.check.outputs.ghostel }}
+          HERDREL_HEAD: ${{ needs.check.outputs.herdrel }}
+          RESULT: ${{ needs.check.result }}
+        run: bash .github/scripts/report-upstream.sh
