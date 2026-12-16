@@ -86,6 +86,70 @@
                 (should (string-search "No matches" (buffer-string))))
             (when-let* ((active (get-buffer harqin--active-buffer))) (kill-buffer active))))))))
 
+(ert-deftest harqin-test-hidden-home-refresh ()
+  "Coalesce Core and index changes until Home returns in another window."
+  (save-window-excursion
+    (delete-other-windows)
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((terminal (selected-window))
+            (live '((:address "t1")))
+            (harqin--history-updated-hook nil)
+            draws)
+        (with-temp-buffer
+          (harqin-home-mode)
+          (let ((harqin--buffer (buffer-name)))
+            (cl-letf (((symbol-function 'harqin--live-records) (lambda () live))
+                      ((symbol-function 'harqin--active-refresh) #'ignore)
+                      ((symbol-function 'harqin--sync-terminal-names) #'ignore)
+                      ((symbol-function 'harqin--inherit-live-projects) #'ignore)
+                      ((symbol-function 'harqin--call)
+                       (lambda (&rest _) (list :rows (list harqin-test-row))))
+                      ((symbol-function 'harqin--render-history)
+                       (lambda (&rest _) (push (list harqin--live harqin--rows) draws))))
+              (when (display-graphic-p) (set-window-vscroll terminal 5 t))
+              (harqin--core-changed)
+              (should (equal harqin--live live))
+              (setq live '((:address "t2")))
+              (harqin--list nil t)
+              (should (equal harqin--rows (list harqin-test-row)))
+              (should-not draws)
+              (when (display-graphic-p) (should (= 5 (window-vscroll terminal t))))
+              (let ((other (split-window-below)))
+                (set-window-buffer other (current-buffer))
+                (should (memq #'harqin--home-shown window-buffer-change-functions))
+                (harqin--home-shown other)
+                (harqin--home-shown other)
+                (should (equal draws (list (list live harqin--rows))))
+                (setq live '((:address "t3")))
+                (harqin--core-changed)
+                (should (= 2 (length draws)))
+                (should (equal (caar draws) live))
+                (should (eq terminal (selected-window)))))))))))
+
+(ert-deftest harqin-test-clean-preserves-pixel-scroll ()
+  "Protect a scrolled terminal while fitting CJK text in another buffer."
+  (skip-unless (and (display-graphic-p) (fboundp 'truncate-string-pixelwise)))
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (insert "terminal\n")
+      (with-temp-buffer
+        (let* ((fit (symbol-function 'truncate-string-pixelwise))
+               (text "中文会话标题测试")
+               (expected (funcall fit text (* 6 (frame-char-width)) (current-buffer) "…")))
+          (set-window-vscroll nil 5 t)
+          (cl-letf (((symbol-function 'truncate-string-pixelwise)
+                     (lambda (&rest args)
+                       (set-window-vscroll nil 0 t)
+                       (apply fit args))))
+            (should (equal expected (harqin--clean text 6)))
+            (should (= 5 (window-vscroll nil t))))
+          (cl-letf (((symbol-function 'truncate-string-pixelwise)
+                     (lambda (&rest _) (set-window-vscroll nil 0 t) (error "Fit failed"))))
+            (should-error (harqin--clean text 6))
+            (should (= 5 (window-vscroll nil t)))))))))
+
 (ert-deftest harqin-test-toggle-home ()
   "Return to the last tab and attached terminal without re-opening either."
   (save-window-excursion

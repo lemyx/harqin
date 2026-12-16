@@ -66,6 +66,15 @@
           (setq changed t)))
       changed)))
 
+(defvar-local harqin--pending-render nil
+  "Non-nil if hidden Home needs a redraw, or `reset' to reset selection too.")
+
+(defun harqin--render-if-visible (&optional reset)
+  "Refresh Home now or defer drawing until displayed, preserving RESET."
+  (if (get-buffer-window (current-buffer) t)
+      (harqin--render reset)
+    (setq harqin--pending-render (if reset 'reset (or harqin--pending-render t)))))
+
 (defun harqin--list (&optional reset indexed)
   (harqin--read-dashboard)
   (setq harqin--live (harqin--live-records))
@@ -74,7 +83,7 @@
       (when (or (harqin--inherit-live-aliases) projects-changed)
         (harqin--read-dashboard))))
   (harqin--sync-terminal-names)
-  (harqin--render reset)
+  (harqin--render-if-visible reset)
   (run-hooks 'harqin--history-updated-hook))
 
 (defun harqin--index-finished (home proc)
@@ -97,7 +106,7 @@
                     (harqin--list nil t)
                     (harqin--active-refresh))
                 (error (setq harqin--status (error-message-string err))
-                       (harqin--render)))
+                       (harqin--render-if-visible)))
               (when harqin--rescan
                 (setq harqin--rescan nil)
                 (harqin-refresh))))
@@ -123,7 +132,7 @@ With REDRAW, as in an interactive refresh, repaint even during a running scan."
             (unless harqin--rows (harqin--list t)))
         (error (setq harqin--status (error-message-string err))
                (unless harqin--process (kill-buffer log))
-               (harqin--render))))))
+               (harqin--render-if-visible))))))
 
 (defun harqin-search (query)
   (interactive (list (read-string "Search text, project or MODIFIED (YYYY-MM-DD, empty clears) " harqin--query)))

@@ -759,7 +759,14 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
     (buffer-disable-undo))
   (if harqin--active-home
       (harqin--active-render reset preferred)
-    (harqin--render-history reset preferred)))
+    (prog1 (harqin--render-history (or reset (eq harqin--pending-render 'reset)) preferred)
+      (setq harqin--pending-render nil))))
+
+(defun harqin--home-shown (window)
+  "Draw deferred Home changes when WINDOW starts showing it."
+  (with-current-buffer (window-buffer window)
+    (when harqin--pending-render
+      (harqin--render))))
 
 (defun harqin--render-history (&optional reset preferred)
   "Draw one buffer.  The project rail never takes over an editing window."
@@ -972,6 +979,7 @@ Sessions hidden by a new project or search filter lose their marks.
 Press h to preview projects with j/k.  Use l or RET to accept,
 or Escape or C-g to cancel."
   (buffer-disable-undo)
+  (add-hook 'window-buffer-change-functions #'harqin--home-shown nil t)
   (harqin--setup-table))
 
 (defun harqin--setup-table ()
