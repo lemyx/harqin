@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Simulated GitHub, agent and service restarts. Never read real credentials."""
 from contextlib import nullcontext
+import json
+import os
+import subprocess
 from pathlib import Path
 import sqlite3
 import sys
@@ -120,22 +123,146 @@ class Listener(unittest.TestCase):
         self.assertIn("issuecomment-1)", self.sent[-1])
         self.assertIn("答复", self.sent[-1])
 
+    def fake_codex(self):
+        auth = self.root / ".codex" / "auth.json"
+        auth.parent.mkdir(exist_ok=True)
+        auth.write_text("fake credential")
+        for item in [patch.object(Path, "home", return_value=self.root),
+                     patch.object(worker.shutil, "which", return_value="/opt/example/codex")]:
+            item.start()
+            self.addCleanup(item.stop)
+        return patch.object(worker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0))
+
+    def test_test_sandbox_hides_installed_harqin_but_keeps_dependencies(self):
+        for name in ("harqin", "harqin-0.2.0", "harqin-extra", "herdrel"):
+            (self.root / ".emacs.d/elpa" / name).mkdir(parents=True)
+        with patch.object(Path, "home", return_value=self.root):
+            args = worker.sandbox(self.root)
+        hidden = [arg for flag, arg in zip(args, args[1:]) if flag == "--tmpfs"]
+        self.assertEqual(set(hidden), {"/tmp", "/home/agent/.emacs.d/elpa/harqin",
+                                       "/home/agent/.emacs.d/elpa/harqin-0.2.0"})
+
+    def test_preflight_failure_blocks_model_and_never_retries_unsandboxed(self):
+        self.add(request(42, "/review"))
+        with self.fake_codex() as probe, patch.object(worker, "run") as execute:
+            probe.return_value.returncode = 1
+            self.poll()
+            execute.assert_not_called()
+            probe.assert_called_once()
+        self.assertIn("沙箱自检", self.sent[-1])
+
+    def test_offline_probe_checks_both_modes_without_login_or_model(self):
+        with patch.object(worker.shutil, "which", return_value="/opt/example/codex"), patch.object(
+                worker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as probe:
+            worker.check_sandbox()
+        self.assertEqual([call.args[0][-2] for call in probe.call_args_list], ["read", "write"])
+        for call in probe.call_args_list:
+            self.assertEqual(call.args[0][1], "sandbox")
+            self.assertNotIn("auth.json", str(call))
+            self.assertFalse(call.kwargs["cwd"].exists())
+
+    def test_development_is_confined_and_tests_use_a_separate_sandbox(self):
+        self.add(request(42, "/implement"))
+        work = self.root / "task"
+        work.mkdir()
+        (work / ".git").write_text("gitdir: placeholder")
+        homes = []
+
+        def execute(argv, guard, prompt, *, cwd, env):
+            self.assertEqual(cwd, work)
+            self.assertEqual(argv[:2], ["/opt/example/codex", "exec"])
+            self.assertNotIn("bwrap", argv)
+            self.assertNotIn("GH_TOKEN", env)
+            home = Path(env["CODEX_HOME"])
+            homes.append(home)
+            self.assertEqual((home / "auth.json").read_text(), "fake credential")
+            self.assertNotIn("fake credential", str(argv))
+            self.assertIn('"."="write"', " ".join(argv))
+            self.assertIn('".git"="deny"', " ".join(argv))
+            self.assertIn("permissions.harqin.network.enabled=false", argv)
+            self.assertIn('approval_policy="never"', argv)
+            Path(argv[argv.index("-o") + 1]).write_text('{"summary":"done","done":true}')
+            return 0
+
+        with self.fake_codex() as probe, patch.dict(os.environ, GH_TOKEN="dummy"), patch.object(
+                worker, "run", execute):
+            result = worker.model(work, self.item, [], {"action": "/implement", "instruction": "test"},
+                                  lambda: None, writable=True)
+            self.assertEqual(result, "done")
+            self.assertEqual(probe.call_args.args[0][1], "sandbox")
+            self.assertFalse(homes[0].exists())
+        args = worker.sandbox(work)
+        self.assertEqual(args[0], "bwrap")
+        self.assertIn("--unshare-net", args)
+        self.assertEqual(args[args.index(str(work)) - 1], "--ro-bind")
+        self.assertNotIn("auth.json", str(args))
+
     def test_ask_multiline_is_read_only_and_never_dispatches_embedded_commands(self):
         self.add(request(1, "旧问题"))
         self.add(request(2, "/ask\r\n命令如何工作？\r\n/pr"))
-        def fake(argv, guard, prompt):
-            self.assertIn("read-only", argv)
+        def fake(argv, guard, prompt, *, cwd, env):
+            self.assertIn('"."="read"', " ".join(argv))
             self.assertIn("命令如何工作？", prompt)
             self.assertIn('"question"', prompt)
-            folder = Path(argv[argv.index("/result") - 1])
+            folder = Path(argv[argv.index("-o") + 1]).parent
             (folder / "message.json").write_text('{"summary":"答复","done":true}')
             return 0
-        with patch.object(worker, "sandbox", return_value=[]), patch.object(
+        with self.fake_codex(), patch.object(
                 worker, "run", fake), patch.object(worker, "workspace") as workspace:
             self.poll()
             workspace.assert_not_called()
         self.assertIn("issuecomment-2)", self.sent[-1])
         self.assertNotIn("命令如何工作", self.sent[0])
+
+    def test_review_and_plan_deliver_full_notes_only_as_read_only_data(self):
+        notes = "确认范围\r\n- " + "说明" * 1200 + "\r\n/pr\r\n/implement\r\n末尾"
+        prompts = []
+
+        def fake(argv, guard, prompt, *, cwd, env):
+            self.assertIn('"."="read"', " ".join(argv))
+            self.assertNotIn("确认范围", str(argv))
+            prompts.append(json.loads(prompt.split("\n", 1)[1]))
+            folder = Path(argv[argv.index("-o") + 1]).parent
+            (folder / "message.json").write_text('{"summary":"答复","done":true}')
+            return 0
+
+        with self.fake_codex(), patch.object(
+                worker, "run", fake), patch.object(worker, "workspace") as workspace:
+            for cid, verb, sep in [(1, "/review", "\r\n"), (5, "/plan", " ")]:
+                self.add(request(cid, verb + sep + notes))
+                self.poll()
+                self.poll()
+                self.assertEqual(prompts[-1]["requirements"], notes)
+                self.assertFalse(any(c["body"].startswith(verb) for c in prompts[-1]["discussion"]))
+                state = commands.dispatch(42, [], commands.state_path())
+                self.assertEqual((state["job"], state["result"]), (verb, "done"))
+            workspace.assert_not_called()
+        self.assertEqual(len(prompts), 2)
+        self.assertNotIn("确认范围", str(self.sent))
+        self.assertNotIn("确认范围".encode(), commands.state_path().read_bytes())
+
+    def test_changed_notes_interrupt_pending_review(self):
+        self.add(request(1, "/review\n原始要求"))
+
+        def edited(*args):
+            self.comments[0]["body"] = "/review\n新要求"
+            return "过期评审"
+
+        with patch.object(worker, "model", side_effect=edited):
+            self.poll()
+        self.assertIn("停止", self.sent[-1])
+        self.assertNotIn("过期评审", self.sent[-1])
+
+    def test_oversized_notes_get_one_hint_without_claim(self):
+        self.add(request(1, "/plan\n" + "内容" * 4001))
+        with patch.object(worker, "execute") as execute:
+            self.poll()
+            self.poll()
+            execute.assert_not_called()
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("8000", self.sent[0])
+        self.assertNotIn("内容", self.sent[0])
+        self.assertFalse(commands.state_path().exists())
 
     def test_bare_ask_without_a_question_and_paused_ask_skip_the_model(self):
         with patch.object(worker, "model") as model:
@@ -186,6 +313,40 @@ class Listener(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertNotIn("private-text", self.sent[0])
 
+    def test_edited_notes_prompt_once_without_executing_or_echoing(self):
+        later = "2026-01-04T00:00:00Z"
+        self.item["updated_at"] = later
+        self.add(dict(request(1, "/review\nprivate"), updated_at=later))
+        self.add(dict(request(2, "/plan example"), updated_at=later,
+                      user=dict(type="User", id=8)))
+        self.add(dict(request(3, "/plan example"), updated_at=later,
+                      performed_via_github_app={"id": 123}))
+        with patch.object(worker, "execute") as execute:
+            self.poll()
+            self.db.execute("DELETE FROM seen")
+            self.poll()
+            execute.assert_not_called()
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("编辑", self.sent[0])
+        self.assertNotIn("private", self.sent[0])
+        self.assertFalse(commands.state_path().exists())
+
+    def test_upgrade_does_not_reply_to_old_edits_or_replay_rejected_commands(self):
+        self.add(dict(request(1, "/plan\nold", "2026-01-02T12:00:00Z"), updated_at=NOW))
+        self.add(request(2, "/review\nold"))
+        self.db.execute("INSERT INTO seen VALUES (42, ?)", (NOW + "/2",))
+        self.db.execute("INSERT INTO events VALUES (42, 'invalid-2', NULL)")
+        self.add(request(3, "普通留言"))
+        with patch.object(worker, "execute") as execute:
+            self.poll()
+            execute.assert_not_called()
+        self.assertFalse(self.sent)
+        self.add(request(4, "/review\n重新提交"))
+        with patch.object(worker, "execute", return_value="已评审") as execute:
+            self.poll()
+            execute.assert_called_once()
+        self.assertIn("已评审", self.sent[-1])
+
     def test_stop_interrupts_work_and_preserves_pending_stop(self):
         def job(db, issue, comments, task, guard):
             self.add(request(610, "/stop"))
@@ -216,15 +377,15 @@ class Listener(unittest.TestCase):
         self.assertEqual(commands.dispatch(42, [], commands.state_path())["result"], "failed")
 
     def test_codex_only_receives_input_on_stdin(self):
-        def fake(argv, guard, prompt):
+        def fake(argv, guard, prompt, *, cwd, env):
             self.assertNotIn("example-argument", str(argv))
             self.assertIn("example-argument", prompt)
-            self.assertIn("read-only", argv)
-            folder = Path(argv[argv.index("/result") - 1])
+            self.assertIn('"."="read"', " ".join(argv))
+            folder = Path(argv[argv.index("-o") + 1]).parent
             (folder / "message.json").write_text('{"summary":"done","done":true}')
             return 0
         self.item["body"] = "example-argument"
-        with patch.object(worker, "sandbox", return_value=[]), patch.object(worker, "run", fake):
+        with self.fake_codex(), patch.object(worker, "run", fake):
             self.add(request(7, "/review"))
             self.poll()
         self.assertIn("done", self.sent[-1])
@@ -247,8 +408,7 @@ class Listener(unittest.TestCase):
                 self.assertEqual(any(c.args[1] == "push" for c in git.call_args_list), push)
                 self.assertEqual(promote.called, mode != "draft")
 
-    def test_local_git_worktree_commit_and_draft_push(self):
-        import subprocess
+    def local_repo(self):
         repo = self.root / "project"
         remote = self.root / "remote.git"
         def git(path, *args):
@@ -259,8 +419,114 @@ class Listener(unittest.TestCase):
         git(repo, "config", "user.name", "Example")
         git(repo, "config", "user.email", "agent@example.invalid")
         git(repo, "remote", "add", "origin", str(remote))
-        git(repo, "commit", "--allow-empty", "-m", "Initial")
+        (repo / "tracked").write_text("base")
+        git(repo, "add", "tracked")
+        git(repo, "commit", "-m", "Initial")
         git(repo, "push", "origin", "main")
+        root = patch.object(worker, "ROOT", repo)
+        root.start()
+        self.addCleanup(root.stop)
+        return repo, remote, git
+
+    def test_failed_test_retry_resumes_only_the_saved_edit(self):
+        self.local_repo()
+        paths = []
+
+        def edit(path, issue, comments, task, guard, writable, extra):
+            paths.append(path)
+            self.assertTrue(writable)
+            if len(paths) == 1:
+                (path / "tracked").write_text("initial implementation")
+                (path / "new file").write_text("test")
+            else:
+                self.assertIn("make test", extra)
+                self.assertEqual((path / "new file").read_text(), "test")
+                (path / "tracked").write_text("corrected")
+            return "修改完成"
+
+        with patch.object(worker, "model", side_effect=edit), patch.object(
+                worker, "run", side_effect=[1, 0]):
+            self.add(request(7, "/implement"))
+            self.poll()
+            self.assertIn("/retry", self.sent[-1])
+            self.assertFalse(worker.git(paths[0], "diff", "--cached", "--name-only"))
+            listener.setup(self.db, False)
+            self.add(request(20, "/retry"))
+            self.poll()
+        self.assertEqual(paths, [paths[0], paths[0]])
+        self.assertEqual(worker.git(paths[0], "show", "HEAD:tracked"), "corrected")
+        self.assertEqual(worker.git(paths[0], "status", "--porcelain"), "")
+        self.assertFalse(self.db.execute("SELECT * FROM failed_edits").fetchall())
+
+    def test_review_uses_existing_worktree_but_never_creates_one(self):
+        repo, _, _ = self.local_repo()
+        with patch.object(worker, "model", return_value="ok") as model:
+            self.add(request(1, "/review"))
+            self.poll()
+            self.assertEqual(model.call_args.args[0], repo)
+            path = worker.workspace(42, create=True)
+            (path / "tracked").write_text("unfinished")
+            self.add(request(9, "/plan"))
+            self.poll()
+            self.assertEqual(model.call_args.args[0], path)
+            self.assertEqual((path / "tracked").read_text(), "unfinished")
+
+    def test_recovery_rejects_manual_changes_and_staging(self):
+        self.local_repo()
+        path = worker.workspace(42, create=True)
+        new = path / "new"
+        def edit(*args):
+            new.write_text("from worker")
+            return "ok"
+        with patch.object(worker, "model", side_effect=edit) as model, patch.object(
+                worker, "run", return_value=1):
+            self.add(request(1, "/implement"))
+            self.poll()
+            new.write_text("manual edit")
+            self.add(request(10, "/retry"))
+            self.poll()
+            self.assertIn("人工", self.sent[-1])
+            self.assertEqual(new.read_text(), "manual edit")
+            new.write_text("from worker")
+            worker.git(path, "add", "new")
+            self.add(request(20, "/implement"))
+            self.poll()
+            self.assertEqual(worker.git(path, "diff", "--cached", "--name-only"), "new")
+            model.assert_called_once()
+
+    def test_changes_during_tests_are_not_adopted(self):
+        self.local_repo()
+        path = worker.workspace(42, create=True)
+        def race(*args):
+            (path / "tracked").write_text("manual")
+            return 1
+        with patch.object(worker, "model", return_value="ok") as model, patch.object(
+                worker, "run", side_effect=race):
+            self.add(request(1, "/implement"))
+            self.poll()
+            self.add(request(10, "/retry"))
+            self.poll()
+            model.assert_called_once()
+        self.assertFalse(self.db.execute("SELECT * FROM failed_edits").fetchall())
+
+    def test_new_head_invalidates_even_an_identical_patch(self):
+        self.local_repo()
+        path = worker.workspace(42, create=True)
+        def edit(*args):
+            (path / "tracked").write_text("patch")
+            return "ok"
+        with patch.object(worker, "model", side_effect=edit) as model, patch.object(
+                worker, "run", return_value=1):
+            self.add(request(1, "/implement"))
+            self.poll()
+            worker.git(path, "commit", "--allow-empty", "-m", "Manual commit")
+            self.add(request(10, "/implement"))
+            self.poll()
+            model.assert_called_once()
+        self.assertIn("人工", self.sent[-1])
+
+    def test_local_git_worktree_commit_and_draft_push(self):
+        repo, remote, git = self.local_repo()
         def model(path, *args):
             (path / "example.txt").write_text("Fictional session\\n")
             return "已实现"
