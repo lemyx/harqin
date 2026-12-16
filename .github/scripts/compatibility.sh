@@ -5,7 +5,8 @@ set -euo pipefail
 
 source .github/scripts/terminal-pins.sh
 ghostel_ref=$ghostel_pin
-case ${1:-pinned} in
+export HARQIN_PROFILE=${1:-pinned}
+case $HARQIN_PROFILE in
   pinned) herdrel_ref=$herdrel_pin ;;
   legacy) herdrel_ref=3200202252a50f8396f13af05eef9c55dfd6bf14 ;;
   upstream)
@@ -55,5 +56,6 @@ export EMACSLOADPATH="$work/herdrel:$work/ghostel/lisp:$work/compat:$work/avy:$w
   (message \"Ghostel module %s, minimum %s\" (ghostel--module-version) ghostel--minimum-module-version)
   (when (version< (ghostel--module-version) ghostel--minimum-module-version)
     (error \"Ghostel requires a newer native module\"))
-  (message \"Verified Herdrel and Ghostel on Emacs %s\" emacs-version))"
+  (message \"Verified Herdrel and Ghostel on Emacs %s\" emacs-version))" \
+  -l .github/scripts/check-terminal-api.el
 make test

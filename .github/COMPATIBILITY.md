@@ -16,7 +16,7 @@ bash .github/scripts/compatibility.sh legacy
 bash .github/scripts/compatibility.sh upstream
 ```
 
-脚本将依赖检出到临时目录，记录实际提交，验证终端接口，然后运行 `make test`。可通过 `GHOSTEL_HEAD` 和 `HERDREL_HEAD` 指定 upstream 组的完整 SHA 来复现某次检查。测试使用模拟终端，不连接真实的 Herdr Core。可选的 Markdown 语法和图形显示由本机的 `make test-gui` 另外验证。
+脚本将依赖检出到临时目录，记录实际提交，并在加载 Harqin 前[检查终端接口及参数数量](scripts/check-terminal-api.el)。后续 `make test` 会核对 Active 和 Sidebar 状态与 Herdrel 原生分组的语义，并模拟断线、进程退出和地址复用。可通过 `GHOSTEL_HEAD` 和 `HERDREL_HEAD` 指定 upstream 组的完整 SHA 来复现某次检查。测试使用模拟终端，不连接真实的 Herdr Core。可选的 Markdown 语法和图形显示由本机的 `make test-gui` 另外验证。
 
 如果只有跟踪组失败，先确认实际提交和失败阶段。区分下载错误、原生模块加载错误与上游 API 变更。需要新模块时单独核对发布来源和校验值，禁止自动切换二进制文件。调整推荐版本时同步更新 [固定提交](scripts/terminal-pins.sh)、[安装说明](../README.md#安装) 和必要的 [模块版本及校验值](scripts/compatibility.sh)，重跑三组检查。
 
