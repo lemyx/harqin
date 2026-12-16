@@ -279,6 +279,40 @@
           (let ((harqin-open-at-startup t) noninteractive (window-system 'pgtk)) (harqin--startup))
           (should (eq (current-buffer) home)))))))
 
+(ert-deftest harqin-test-home-undo ()
+  "Visible and hidden Home redraws leave editing buffers' undo history intact."
+  (save-window-excursion
+    (with-temp-buffer
+      (buffer-enable-undo)
+      (insert "edit")
+      (let ((editor (current-buffer))
+            (history buffer-undo-list))
+        (should (consp history))
+        (with-temp-buffer
+          (buffer-enable-undo)
+          (harqin-home-mode)
+          (should (eq buffer-undo-list t))
+          (let ((home (current-buffer))
+                (harqin--buffer (buffer-name)))
+            (cl-letf (((symbol-function 'harqin--history) (lambda () (list harqin-test-row)))
+                      ((symbol-function 'herdrel-connected-p) #'ignore))
+              (switch-to-buffer home)
+              (dotimes (_ 3)
+                (harqin--render)
+                (should (eq buffer-undo-list t)))
+              (switch-to-buffer editor)
+              (with-current-buffer home
+                ;; Simulate a Home opened before undo was disabled.
+                (buffer-enable-undo)
+                (let ((inhibit-read-only t)) (insert "old"))
+                (should (consp buffer-undo-list))
+                (dotimes (_ 3)
+                  (harqin--render)
+                  (should (eq buffer-undo-list t)))))))
+        (should (eq history buffer-undo-list))
+        (primitive-undo 1 buffer-undo-list)
+        (should (zerop (buffer-size)))))))
+
 (ert-deftest harqin-test-manual-refresh-redraws ()
   "Only manual refresh redraws the display, even while the indexer is busy."
   (save-window-excursion

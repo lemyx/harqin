@@ -754,6 +754,9 @@ stroke-linecap='round' stroke-linejoin='round'/></svg>" width height)
 
 (defun harqin--render (&optional reset preferred)
   "Redraw the current dashboard, optionally selecting PREFERRED."
+  ;; A Home opened before a package reload may still record edits.
+  (when (and (not (eq buffer-undo-list t)) (derived-mode-p 'harqin-home-mode))
+    (buffer-disable-undo))
   (if harqin--active-home
       (harqin--active-render reset preferred)
     (harqin--render-history reset preferred)))
@@ -968,6 +971,7 @@ With marks, a archives them and C-u a unarchives them.
 Sessions hidden by a new project or search filter lose their marks.
 Press h to preview projects with j/k.  Use l or RET to accept,
 or Escape or C-g to cancel."
+  (buffer-disable-undo)
   (harqin--setup-table))
 
 (defun harqin--setup-table ()
