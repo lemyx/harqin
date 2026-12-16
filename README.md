@@ -253,7 +253,20 @@ Active 显示 Core 中仍在运行的 Agent，包括空闲终端。置顶任务�
 | `harqin-enable-icons` | `t` | 显示本地 SVG 图标，不支持时使用文字 |
 | `harqin-enable-jump` | `t` | 用 Avy 为项目、会话和终端生成跳转标签 |
 | `harqin-enable-meow` | `nil` | 为已启用 Meow 的终端增加普通模式导航 |
+| `harqin-enable-rime-minibuffer` | `t` | 在整个 Emacs 中用 minibuffer 显示 Rime 候选词 |
 | `harqin-disable-system-input-method` | `t` | 在 Linux PGTK 的所有图形窗口中停用系统输入法，保留 Emacs 内部输入法 |
+
+### Emacs-Rime 候选词
+
+启用 `harqin-global-mode` 后，Harqin 默认将 `rime-show-candidate` 的全局值设为 `minibuffer`，避免 posframe 闪烁。新建和恢复的 Harqin 终端以及普通编辑缓冲区都使用这个默认值。Rime 可以先加载或后加载，Harqin 不会主动加载它，也无需安装它。
+
+要沿用自己的候选框配置，可在初始化文件中加入以下设置，也可直接求值使其立即生效。
+
+```elisp
+(setq harqin-enable-rime-minibuffer nil)
+```
+
+关闭此选项或全局模式会恢复原值。如果你已将全局值改为其他显示方式，Harqin 会保留该修改。
 
 ### Linux 输入法
 
