@@ -210,7 +210,15 @@ trusted, isolated environments.  Reconnecting never changes permissions."
   (let ((text (replace-regexp-in-string "[[:cntrl:]]" " " str))
         (cols (max 1 width)))
     (if (and (display-graphic-p) (fboundp 'truncate-string-pixelwise))
-        (truncate-string-pixelwise text (* cols (frame-char-width)) (current-buffer) "…")
+        ;; Pixel measurement can temporarily replace the selected window's
+        ;; buffer, losing a terminal's fractional-line scroll offset.
+        (let* ((window (selected-window))
+               (offset (window-vscroll window t)))
+          (unwind-protect
+              (truncate-string-pixelwise text (* cols (frame-char-width)) (current-buffer) "…")
+            (when (and (window-live-p window)
+                       (/= offset (window-vscroll window t)))
+              (set-window-vscroll window offset t))))
       (truncate-string-to-width text cols nil nil "…"))))
 
 (defun harqin--at-point (&optional quiet)

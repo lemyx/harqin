@@ -81,7 +81,7 @@
         (unless (and (equal live harqin--live)
                      (eq harqin--displayed-connection (harqin--runtime-connection)))
           (setq harqin--live live)
-          (harqin--render)))))
+          (harqin--render-if-visible)))))
   (harqin--active-refresh))
 
 (defun harqin--after-turn (&rest _)
