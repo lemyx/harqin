@@ -26,16 +26,50 @@
 
 ;;; Terminal input and navigation
 
+(defvar-local harqin--selection-copy-mode nil
+  "Non-nil when Harqin entered Ghostel copy mode for a selection.")
+
 (defun harqin-read-terminal ()
   "Keep output streaming while Meow handles navigation."
+  (setq harqin--selection-copy-mode nil)
   (unless (eq ghostel--input-mode 'emacs)
     (let ((inhibit-message t))
       (ghostel-emacs-mode)))
   ;; Ghostel sets its own cursor when entering and leaving read-only mode.
   (setq-local cursor-type meow-cursor-type-normal))
 
+(defun harqin--release-selection ()
+  "Resume display only for a selection frozen by Harqin."
+  (when harqin--selection-copy-mode
+    (setq harqin--selection-copy-mode nil)
+    (when (eq ghostel--input-mode 'copy)
+      (harqin-read-terminal))))
+
+(defun harqin--sync-selection ()
+  "Protect a nonempty normal-state region from Ghostel repaints."
+  ;; Mark activation catches mouse selections.  A keyboard selection may
+  ;; only become nonempty on a subsequent motion command.
+  (unless (eq ghostel--input-mode 'copy)
+    (setq harqin--selection-copy-mode nil))
+  (if (and (bound-and-true-p meow-mode) (meow-normal-mode-p)
+           (use-region-p) (/= (point) (mark)))
+      (when (eq ghostel--input-mode 'emacs)
+        (let ((inhibit-message t))
+          (save-excursion (ghostel-copy-mode)))
+        (setq harqin--selection-copy-mode t)
+        (setq-local cursor-type meow-cursor-type-normal))
+    (harqin--release-selection)))
+
+(defun harqin--selection-after-command ()
+  "End automatic copy mode even if the copy command kept the mark."
+  (when (and harqin--selection-copy-mode
+             (eq this-command 'ghostel-readonly-copy))
+    (deactivate-mark))
+  (harqin--sync-selection))
+
 (defun harqin-type-in-terminal ()
   "Resume terminal input when entering Meow insert state."
+  (harqin--release-selection)
   (unless (bound-and-true-p herdrel-vt--observe-p)
     (ghostel-semi-char-mode)
     (setq-local cursor-type meow-cursor-type-insert)))
@@ -188,6 +222,9 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
 (defconst harqin--terminal-hooks
   '((meow-insert-enter-hook . harqin-type-in-terminal)
     (meow-insert-exit-hook . harqin-read-terminal)
+    (activate-mark-hook . harqin--sync-selection)
+    (post-command-hook . harqin--selection-after-command)
+    (deactivate-mark-hook . harqin--release-selection)
     (window-buffer-change-functions . harqin-focus-input)
     (window-selection-change-functions . harqin-focus-input)))
 
@@ -225,6 +262,7 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
     (remove-hook 'pre-redisplay-functions #'harqin-focus-input t)
     (dolist (hook harqin--terminal-hooks)
       (remove-hook (car hook) (cdr hook) t))
+    (harqin--release-selection)
     (when (and (eq ghostel--input-mode 'emacs) (not herdrel-vt--observe-p))
       (pcase (car harqin--terminal-settings)
         ('semi-char (ghostel-semi-char-mode))
@@ -250,7 +288,8 @@ Escape can cancel a running turn, so use wheel ticks and Ctrl-Home/End instead."
       (harqin--install-terminal)
       (unless (and (bound-and-true-p meow-mode) (meow-normal-mode-p))
         (meow-mode 1))
-      (harqin-read-terminal)
+      (unless (eq ghostel--input-mode 'copy)
+        (harqin-read-terminal))
       (harqin-focus-input (selected-window))))
   buffer)
 
